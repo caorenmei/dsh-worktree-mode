@@ -39,14 +39,24 @@ Built in strict TypeScript (separate Host and browser tsconfig programs), shippi
 
 - `engines.dsh`: `^0.3.0-rc.4` (supports prereleases such as `0.3.0-rc.4` through compatible `0.3.x` releases per DSH SemVer rules).
 - Requires `git` on `PATH` with `git worktree` support.
-- **Third-party `dsh-task-worktree`**: if your profile loads `dsh-task-worktree` (for example via `my-dsh-plugins`), this bundle's `cordis.patch.yml` overrides that row with `disabled: true` while this Bundle is enabled so two competing pickers and first-message hooks do not run together.
-  - Files in `my-dsh-plugins` are **never modified**, and `my-vscode-agent-bridge` is untouched.
-  - **Disabling or removing the entire `@caorenmei/dsh-worktree-mode` Bundle automatically restores `dsh-task-worktree`.**
+- **Third-party `dsh-task-worktree`**:
+  - *Standalone installation of this bundle*: if your profile loads `dsh-task-worktree` (for example via an older `my-dsh-plugins`), this bundle's own `cordis.patch.yml` overrides that row with `disabled: true` while this standalone Bundle is enabled. Files in `my-dsh-plugins` are not modified by the standalone plugin itself, and disabling/removing the standalone Bundle restores that override.
+  - *Installation through the `my-dsh-plugins` collection (current recommended setup on this machine)*: `my-dsh-plugins` (v0.2.0+) depends on `@caorenmei/dsh-worktree-mode` via `link:../dsh-worktree-mode` and mounts the `worktree` (built-in) and `worktree-mode` rows in its own `cordis.patch.yml`, with `dsh-task-worktree` installed and marked `disabled: true` in the same collection patch. In this mode only the `my-dsh-plugins` Bundle is installed in the profile (never install the standalone Bundle alongside it, to avoid duplicate `worktree` / `worktree-mode` rows). Both `worktree-mode` and `dsh-task-worktree` rows belong to the collection and can be switched on the Plugins page (disable `worktree-mode` before enabling `dsh-task-worktree`); disabling/removing `my-dsh-plugins` stops all of them together.
 - **Do not enable alongside official `forge-bundle` or `tool-worktree` bundles**: they also insert the `id: worktree` row (Loader duplicate-row conflict) and/or first-message worktree logic.
 
 ## Installation
 
-### 1. Local link installation (development / recommended)
+### 0. Through the `my-dsh-plugins` collection (installed via collection)
+
+This plugin is bundled in [`caorenmei/my-dsh-plugins`](https://github.com/caorenmei/my-dsh-plugins) (`"dependencies": { "@caorenmei/dsh-worktree-mode": "link:../dsh-worktree-mode" }`, rows `worktree` and `worktree-mode` mounted by the collection's `cordis.patch.yml`). To install through the collection:
+
+1. Clone `my-dsh-plugins` and `dsh-worktree-mode` as sibling directories and run `pnpm install` inside `dsh-worktree-mode` (builds `lib/`) and then inside `my-dsh-plugins`.
+2. Install **only** `link:<path>/my-dsh-plugins` through Plugins → Add plugin (or `plugin_manager` `install_bundle`).
+3. Do **not** also install this package as a standalone Bundle — duplicate `worktree` / `worktree-mode` rows would conflict.
+
+The standalone instructions below apply only when you are **not** installing through `my-dsh-plugins`.
+
+### 1. Local link installation (standalone, development)
 
 Requires Node `^24.22.3 || >=26.13.1` (matching DSH's own Node engine range) and pnpm 11 for building.
 

@@ -39,14 +39,24 @@
 
 - `engines.dsh`：`^0.3.0-rc.4`（按 DSH 预发布 SemVer 规则覆盖 `0.3.0-rc.4` 到 `0.3.x` 兼容版本）。
 - 需要 `PATH` 中有支持 `git worktree` 的 `git`。
-- **第三方 `dsh-task-worktree`**：如果你的 profile 通过 `my-dsh-plugins` 等挂载了 `dsh-task-worktree`，本 Bundle 的 `cordis.patch.yml` 会在本插件启用期间把它覆盖为 `disabled: true`，避免两套「本地模式」选择器和首消息钩子同时竞争：
-  - **不修改 `my-dsh-plugins` 仓库的任何文件**，也不动 `my-vscode-agent-bridge`。
-  - **在插件页关闭整个 `@caorenmei/dsh-worktree-mode` Bundle 或将其移除时，`dsh-task-worktree` 会自动恢复。**
+- **第三方 `dsh-task-worktree`**：
+  - **单独安装本 Bundle 时**：如果你的 profile 另有 `dsh-task-worktree` 行，本 Bundle 自己的 `cordis.patch.yml` 会在独立 Bundle 启用期间将其覆盖为 `disabled: true`；在插件页关闭或移除这个独立 Bundle 会撤销该覆盖并恢复它。
+  - **通过 `my-dsh-plugins` 合集安装时（本机当前方式）**：合集 `my-dsh-plugins`（v0.2.0+）通过 `link:../dsh-worktree-mode` 依赖本包，并在合集自己的 `cordis.patch.yml` 里统一挂载 `worktree`（内置服务行）与 `worktree-mode` 行，同时把 `dsh-task-worktree` 随合集安装但设为 `disabled: true`。此时 profile 里**只安装 `my-dsh-plugins` 合集**（不要同时再单独安装本插件的独立 Bundle，否则 `worktree` / `worktree-mode` 行重复冲突）。需要切换时可在插件页先停用 `worktree-mode` 行再手动启用 `dsh-task-worktree` 行；关闭或移除整个合集则所有这些行一起停用/卸载。
 - **不要与官方 `forge-bundle` 或 `tool-worktree` bundle 同时开启**：它们同样插入 `id: worktree` 行（导致 Loader 重复行冲突）并带各自的首消息 worktree 逻辑。
 
 ## 安装
 
-### 1. 本地 `link:` 安装（开发 / 推荐）
+### 0. 通过 `my-dsh-plugins` 合集安装（当前本机安装方式）
+
+本插件已收录进 [`caorenmei/my-dsh-plugins`](https://github.com/caorenmei/my-dsh-plugins)（`dependencies` 中以 `link:../dsh-worktree-mode` 引用，行 `worktree` 与 `worktree-mode` 由合集的 `cordis.patch.yml` 挂载）。通过合集安装步骤：
+
+1. 将 `my-dsh-plugins` 和 `dsh-worktree-mode` 作为同级目录克隆，分别在 `dsh-worktree-mode`（生成 `lib/`）和 `my-dsh-plugins` 目录下执行 `pnpm install`。
+2. 在插件页「添加插件」（或 `plugin_manager` `install_bundle`）中**只添加合集** `link:<路径>/my-dsh-plugins`。
+3. **不要**再单独添加本插件的独立 Bundle，否则 `worktree` / `worktree-mode` 行重复会导致冲突。
+
+下面的独立安装说明仅在**不通过 `my-dsh-plugins`** 安装本插件时适用。
+
+### 1. 本地 `link:` 独立安装（开发）
 
 构建需要 Node `^24.22.3 || >=26.13.1`（与官方 DSH 自身的 Node 引擎范围一致）和 pnpm 11：
 
