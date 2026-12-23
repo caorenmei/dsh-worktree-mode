@@ -412,6 +412,7 @@ window.__ModuleLoader__.load({
 
     function Dropdown({ label, icon, title, open, onToggle, onClose, accent, disabled, children, menuWidth = 220, ariaLabel }) {
       const anchorRef = React.useRef(null);
+      const triggerBtnRef = React.useRef(null);
       const menuRef = React.useRef(null);
       const [pos, setPos] = useState(null);
 
@@ -431,6 +432,7 @@ window.__ModuleLoader__.load({
             e.preventDefault();
             e.stopPropagation();
             onClose();
+            queueMicrotask(() => { try { triggerBtnRef.current && triggerBtnRef.current.focus({ preventScroll: true }); } catch (_x) {} });
           }
         };
         document.addEventListener('pointerdown', onPointerDown, true);
@@ -478,12 +480,36 @@ window.__ModuleLoader__.load({
         ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight, minWidth: menuWidth, visibility: 'visible' }
         : { top: 0, left: 0, minWidth: menuWidth, visibility: 'hidden' };
 
+      const onMenuKeyDown = (e) => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        if (e.target && e.target.tagName === 'INPUT' && e.key === 'ArrowUp') return;
+        const items = Array.from(menuRef.current ? menuRef.current.querySelectorAll('button[role="menuitemradio"]:not(:disabled)') : []);
+        if (!items.length) return;
+        const idx = items.indexOf(document.activeElement);
+        e.preventDefault();
+        let nextIdx = 0;
+        if (e.key === 'ArrowDown') nextIdx = idx === -1 || idx >= items.length - 1 ? 0 : idx + 1;
+        else nextIdx = idx <= 0 ? items.length - 1 : idx - 1;
+        try { items[nextIdx].focus({ preventScroll: true }); } catch (_x) {}
+      };
+
       const menuNode = open
-        ? h('div', { ref: menuRef, className: 'wtm-menu', role: 'menu', style: menuStyle }, children)
+        ? h('div', { ref: menuRef, className: 'wtm-menu', role: 'menu', style: menuStyle, onKeyDown: onMenuKeyDown }, children)
         : null;
+
+      const focusMenuItem = (fromEnd) => {
+        const menuEl = menuRef.current;
+        if (!menuEl) return;
+        const input = menuEl.querySelector('input:not(:disabled)');
+        if (!fromEnd && input) { try { input.focus({ preventScroll: true }); } catch (_x) {} return; }
+        const items = Array.from(menuEl.querySelectorAll('button[role="menuitemradio"]:not(:disabled)'));
+        const target = fromEnd ? items[items.length - 1] : items[0];
+        if (target) { try { target.focus({ preventScroll: true }); } catch (_x) {} }
+      };
 
       return h('span', { ref: anchorRef, className: 'wtm-dd-anchor' },
         h('button', {
+          ref: triggerBtnRef,
           type: 'button',
           className: 'wtm-trigger' + (accent ? ' is-accent' : ''),
           'data-open': open ? 'true' : 'false',
@@ -493,6 +519,16 @@ window.__ModuleLoader__.load({
           title,
           disabled: Boolean(disabled),
           onClick: onToggle,
+          onKeyDown: (e) => {
+            if (!open || e.ctrlKey || e.altKey || e.metaKey) return;
+            if (e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) {
+              e.preventDefault();
+              focusMenuItem(false);
+            } else if (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey)) {
+              e.preventDefault();
+              focusMenuItem(true);
+            }
+          },
         },
         icon || null,
         h('span', { className: 'wtm-trigger-label' }, label),
@@ -699,7 +735,7 @@ window.__ModuleLoader__.load({
       if (creating) {
         bodyChildren.push(h('div', { key: 'creating', className: 'wtm-creating-box' },
           h('div', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } },
-            t('creatingTitle') + '  ' + (inputValue || '')),
+            t('creatingTitle') + '  ' + (hold.currentBranch || inputValue || '')),
           h('div', { className: 'wtm-progress-track' }, h('div', { className: 'wtm-progress-bar' })),
           h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-caption)' } }, stageText),
           h('div', { className: 'wtm-hint' }, t('creatingHint'))));
@@ -1360,7 +1396,6 @@ window.__ModuleLoader__.load({
       // ── Modal host in shell.overlay + one-shot draft restoration ────────
 
       const appliedDraftNonces = new Map();
-      const dismissedHolds = new Set();
 
       function BranchNameModalHost(props) {
         const snap = useStoreValue(store);
@@ -1379,14 +1414,6 @@ window.__ModuleLoader__.load({
           }
         }, [snap.restoreDrafts]);
 
-        // Clean locally dismissed markers once Host has removed the hold.
-        React.useEffect(() => {
-          const activeIds = new Set(holds.map(x => x.sessionId));
-          for (const sid of [...dismissedHolds]) {
-            if (!activeIds.has(sid)) dismissedHolds.delete(sid);
-          }
-        }, [holds]);
-
         const mainSessionId = (() => {
           try {
             const byId = ctx.sessions.list.getSnapshot().byId || {};
@@ -1395,7 +1422,7 @@ window.__ModuleLoader__.load({
           } catch (_e) { return null; }
         })();
 
-        const visible = holds.filter(x => !dismissedHolds.has(x.sessionId));
+        const visible = holds;
         const chosen = (mainSessionId && visible.find(x => x.sessionId === mainSessionId)) || visible[0] || null;
 
         if (!chosen) return h('style', null, CSS_TEXT);
@@ -1406,14 +1433,18 @@ window.__ModuleLoader__.load({
         const handleCancel = async () => {
           if (cancelingId === chosen.sessionId) return;
           setCancelingId(chosen.sessionId);
-          dismissedHolds.add(chosen.sessionId);
           try {
             const res = await rpc('cancel-send', { sessionId: chosen.sessionId, fallbackText: chosen.text });
-            const text = res && res.ok && res.value && typeof res.value.text === 'string' ? res.value.text : chosen.text;
-            restoreDraftToComposer(chosen.sessionId, text);
+            if (res && res.ok) {
+              // Host confirmed hold removal (or hold already gone): restore draft once and refresh poll.
+              const text = res.value && typeof res.value.text === 'string' ? res.value.text : chosen.text;
+              restoreDraftToComposer(chosen.sessionId, text);
+            }
+            // If cancel RPC failed at transport level (res not ok), keep modal open so user can retry.
             await refreshPoll();
           } catch (_err) {
-            restoreDraftToComposer(chosen.sessionId, chosen.text);
+            // Keep modal open on transport failure; never hide a still-active Host hold behind user's back.
+            try { await refreshPoll(); } catch (_e) {}
           } finally {
             setCancelingId(null);
           }
