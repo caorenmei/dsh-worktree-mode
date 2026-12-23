@@ -1,0 +1,144 @@
+# Git 工作树（`@caorenmei/dsh-worktree-mode`）
+
+[![CI](https://github.com/caorenmei/dsh-worktree-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/caorenmei/dsh-worktree-mode/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+[English](README.md)
+
+为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的「标准模式」提供 **本地 / 工作树** 与 **基准分支** 两个下拉框，在发送首条消息时进行**不可跳过的分支名确认**，并以**原子事务**创建 Git 工作树。
+
+项目采用严格 TypeScript 编写（Host 与浏览器端两个独立 tsconfig 程序隔离检查），产出带 `.d.ts` 类型声明的 ESM Host 代码和 `__ModuleLoader__` 浏览器 lazy-CJS 产物；运行配置通过 `@deepseek-ai/schemastery` 的 `Config` schema 校验，可在「插件」页面直接编辑。
+
+## 功能特性
+
+- **不新建 Agent 模式/预设**：模式下拉仍是原生预设列表（标准模式、聊天模式等），预设数量和条目完全不变。
+- **模式按钮右侧两个下拉框**（仅在 **标准模式** 且处于 **空白新会话** 时显示）：
+  1. **`本地 / 工作树`** —— 默认 **`本地`**。选「本地」不改动任何分支或目录。
+  2. **`基准：<分支>`** —— 新分支从这里拉出的**基准分支 `from`**（默认当前 `HEAD`）。列出当前 `HEAD`、本地分支、远程默认分支以及按 remote 分组的远程分支，支持搜索与键盘上下键导航。
+  - 在「本地」状态下预选基准分支只暂存 `from`，**绝不会在本地执行 `git checkout`**。
+  - 工作区**不是 Git 仓库**时，`工作树` 选项禁用并写明原因，基准分支下拉隐藏；切到「聊天模式」等非标准预设时两个下拉框都隐藏。
+- **不可跳过的首消息分支名确认**：
+  - 选中「工作树」后发送首条消息时，消息被挂起在 `agent.runMaintenance` 里（**尚未写 `turn/start`，尚未调用主对话模型**），由一次轻量 LLM 调用根据首条消息生成建议分支名候选。
+  - 弹窗显示可点选的候选列表（支持 **`换一批`** 重新生成）和带实时 Git 规则校验的可编辑输入框。
+  - **只有两个出口，没有跳过按钮**：
+    - **`确认创建`**：执行原子创建。创建过程中弹窗不关闭；失败时原位显示错误并自动回滚，可改名字后重试；弹窗**只在原子事务真正提交成功后关闭**。
+    - **`取消`**（同样包括右上角 ×、Esc、点击遮罩）：中止并回滚正在进行的创建，**只撤回这一条挂起消息**，把文本退回输入框草稿，**绝不写 `turn/start`**。其他来源排队的消息绝不被误吞。
+  - 不会超时自动确认，也绝不会在失败后悄悄降级到原目录执行。
+- **取消后可显式「切回本地」的状态条**：
+  - 取消后该会话在 Host 上仍保持工作树布防，这样你修改退回的草稿后直接重发会再次进入分支名确认弹窗，而不是悄悄改为本地执行。
+  - 由于 DSH 在首次发出 prompt 后会把主视图从 Hero（欢迎页）切到会话视图（Hero 下拉随之卸载），本插件在输入框上方（官方 `conversation.input.dock` 卡槽）提供一条轻量状态条 **`工作树 · 基准分支：<label>`** 和 **`切回本地`** 按钮。点它是用户显式选择：清除 Host 布防，使下一次发送在原目录执行。弹窗打开期间该状态条自动隐藏，原子创建成功后也会自动消失。
+- **目录由内置服务决定 + 原子创建 + 更新实时工作目录**：
+  - 复用官方 `@deepseek-ai/dsh-experimental-worktree`（`ctx.worktrees`）服务。目录池完全由内置 `worktree` 行的 `directory` 配置决定（默认 `.agents/worktrees`），本插件不硬编码目录。
+  - 外层原子事务：前置断言分支与目标目录/登记事先不存在（因此回滚**绝不会误删你原有的分支或目录**）、按仓库 git common dir 互斥串行、调用 `worktrees.create`（建分支 → 建 worktree → `workingDirectory.set`），失败或取消时用独立 30 秒超时信号做补偿回滚并复核残留。
+  - 成功后内置服务已完成 `workingDirectory.set`，随后才放行首条消息——首条系统提示与所有 shell/文件工具的 cwd 都在新工作树内。`session.header.cwd` 初始元数据按 DSH 设计保持不变，侧边栏仍把会话归在原项目分组下。
+- **侧边栏工作树图标与悬停详情**：
+  - 在工作区会话行尾部显示非交互工作树图标（`sidebar.session.row.trailing`），并在悬停卡片中显示分支与路径（`sidebar.session.row.hover`）。
+  - 只通过 `useSessions` 读取被动的会话摘要投影（`worktree` 和 `workingDirectory`），**从不 `bind` 或 `retain`** 任何会话；刷新页面后依然准确。
+
+## 版本兼容与插件共存
+
+- `engines.dsh`：`^0.3.0-rc.4`（按 DSH 预发布 SemVer 规则覆盖 `0.3.0-rc.4` 到 `0.3.x` 兼容版本）。
+- 需要 `PATH` 中有支持 `git worktree` 的 `git`。
+- **第三方 `dsh-task-worktree`**：如果你的 profile 通过 `my-dsh-plugins` 等挂载了 `dsh-task-worktree`，本 Bundle 的 `cordis.patch.yml` 会在本插件启用期间把它覆盖为 `disabled: true`，避免两套「本地模式」选择器和首消息钩子同时竞争：
+  - **不修改 `my-dsh-plugins` 仓库的任何文件**，也不动 `my-vscode-agent-bridge`。
+  - **在插件页关闭整个 `@caorenmei/dsh-worktree-mode` Bundle 或将其移除时，`dsh-task-worktree` 会自动恢复。**
+- **不要与官方 `forge-bundle` 或 `tool-worktree` bundle 同时开启**：它们同样插入 `id: worktree` 行（导致 Loader 重复行冲突）并带各自的首消息 worktree 逻辑。
+
+## 安装
+
+### 1. 本地 `link:` 安装（开发 / 推荐）
+
+构建需要 Node `^24.22.3 || >=26.13.1`（与官方 DSH 自身的 Node 引擎范围一致）和 pnpm 11：
+
+```sh
+git clone https://github.com/caorenmei/dsh-worktree-mode.git
+cd dsh-worktree-mode
+pnpm install   # prepare 脚本会自动执行构建
+# 或显式执行：pnpm build
+```
+
+在 DSH **插件 → 添加插件** 中填入包根目录的本地链接路径：
+
+```text
+link:D:/path/to/dsh-worktree-mode
+```
+
+- 请保留该被链接的源码目录，不要移动或删除（`link:` 直接引用此目录）。
+- 本地 `link:` 前 `lib/` 已构建好，安装时无需触发任何构建脚本审批。
+
+### 2. 从 GitHub 安装
+
+在 **插件 → 添加插件**（或通过 `plugin_manager` 的 `install_bundle`）中使用 GitHub 仓库地址（如 `https://github.com/caorenmei/dsh-worktree-mode` 或 `github:caorenmei/dsh-worktree-mode`）：
+
+- `package.json` 声明了 `prepare`（运行 `npm run build`），pnpm 在从 Git 安装包时会执行 `tsdown` 生成 `lib/`。
+- pnpm 默认拦截 Git 依赖的构建脚本：当 DSH 插件管理器提示待批准构建脚本时，请批准本插件的 `prepare`（或在 `plugin_manager` 中显式批准 `approvedBuilds`）。
+- `exports["./client"]` 指向 `./lib/client.js`，同时声明了 `dsh.client`（浏览器名册发现）和 `dsh.bundle.patch`（Loader patch 层）。
+
+## 配置说明
+
+### 本插件行 `worktree-mode` 的 `config`
+
+可在 DSH **插件** 设置页编辑（由导出的 `Config` schema 驱动），也可在 profile patch 中覆盖。**注意非 insert 覆盖会替换整份 `config`，请写全需要的字段。**
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `candidateCount` | number | `4` | 弹窗显示的建议分支名数量（收敛范围 2–8） |
+| `branchPrefix` | string | `''` | 建议分支名的可选统一前缀（留空不加前缀） |
+| `timeoutMs` | number | `20000` | 单次命名 LLM 调用超时（毫秒，收敛范围 5,000–90,000） |
+| `maxInputChars` | number | `4000` | 送入命名模型的首条消息最大字符数（收敛范围 500–32,000） |
+| `fetchRemote` | boolean | `false` | 当基准为 `refs/remotes/` 下的远程跟踪分支时，创建前是否先 `git fetch` |
+| `provider` / `model` | string | 未设置 | 可选指定命名用的 LLM provider / model（必须成对设置）；默认用会话模型或全局默认模型 |
+
+### 内置 `worktree` 行的目录池与归档回收
+
+目录池位置和归档回收属于内置 `@deepseek-ai/dsh-experimental-worktree` 行（id 为 `worktree`）。如需修改，在 profile 的 `cordis.patch.yml` 覆盖其 `config`（同样会整份替换 `config`）：
+
+```yaml
+- id: worktree
+  name: '@deepseek-ai/dsh-experimental-worktree'
+  config:
+    directory: .agents/worktrees   # 仓库内相对目录（默认 .agents/worktrees）
+    retainOnArchive: false         # false：归档时回收干净且无其他会话引用的自建 worktree 目录（分支保留）
+```
+
+## 使用须知与限制
+
+1. **Windows 沙箱权限**：在「工作区内修改」（`workspace-write`）下，在仓库目录池里创建工作树和写文件通常没问题；但在 worktree 内执行 `git add` / `git commit` 需要写主仓库共享的 `.git` 目录（Windows 上 `sandbox-policy-git` 不授予其写权限），可能弹出审批提升请求或需要切换到「完全权限」。**本插件绝不会自动修改权限策略。**
+2. **干净检出**：新 worktree 只检出所选基准 commit，**不会复制**原目录未提交或未跟踪的文件、`node_modules`，也不初始化子模块。
+3. **不会静默改名**：确认的名字若已存在，前置检查会报错并保持弹窗供你换名（绝不会在你确认的名字上偷偷加 `-2`）。回滚只清理事务开始前已验证不存在的产物。
+4. **纯图片/附件首消息**：没有文本时跳过 LLM 命名，直接给出本地兜底候选；取消只能退回文本草稿（附件本身需要重新添加）。
+5. **暂存持久化与草稿备份**：每个会话的下拉选择（`env`、`from`、`label`）保存在浏览器 `localStorage`，在页面加载及 `connection/reset` 时重新同步给 Host（仅限尚未开始 turn 的会话）。取消/中止时的草稿恢复采用「先写 localStorage 备份、写进输入框并回读校验成功后才删备份」的策略，切换会话也不会丢文字。
+
+## 开发与构建
+
+- **工具链**：Node `^24.22.3 || >=26.13.1` 与 pnpm `11`（`pnpm-workspace.yaml` 使用 `nodeLinker: hoisted` 与 `autoInstallPeers: false`；DSH 相关包只作为 `devDependencies` 提供类型、绝不打包进产物）。唯一的运行时包依赖是 `@deepseek-ai/schemastery`（Host `Config` schema，在 `lib/index.js` 中 external 并从本包自身 `node_modules` 解析）；DSH 运行版本兼容由 `engines.dsh` 统一门禁，因此 `link:` 安装不受 peer 解析限制。
+
+| 命令 | 作用 |
+|---|---|
+| `pnpm install` | 安装依赖并通过 `prepare` 自动构建 `lib/` |
+| `pnpm typecheck` | 分别运行两个严格 `tsc --noEmit` 程序（`tsconfig.json` 检查 Host，`tsconfig.client.json` 检查浏览器端），隔离两者对 `Context` 的不同类型扩展 |
+| `pnpm test:unit` | 运行 vitest 测试（共享纯函数、真实临时 git 仓库原子回滚测试、hold 全生命周期、客户端 store 与草稿恢复） |
+| `pnpm build` | 先执行 `scripts/clean.mjs` 清空 `lib/`，再运行 `tsdown` 生成 Host ESM（含 `.d.ts`）与 Client lazy-CJS 包 |
+| `pnpm test` | 完整本地门禁：`typecheck` + `vitest run` + `build` + `scripts/verify-build.mjs` + `scripts/verify-pack.mjs` |
+| `node scripts/verify-build.mjs` | 检查产物文件、manifest 一致性、`__ModuleLoader__` 注册 id、`require()` 基线白名单、Host ESM 可导入性与 `Config` 默认值 |
+| `node scripts/verify-pack.mjs` | 执行 `npm pack --dry-run` 并核对发布文件清单完整且不含测试与 `node_modules` |
+
+### 目录结构
+
+```text
+src/
+  index.ts                    Host 入口：导出 name、inject、Config schema、apply
+  config.ts                   Config 接口、schemastery 配置 Schema、默认值与范围收敛
+  shared/                     Host 与浏览器共用的纯 TS 模块（零 node:/Host 包运行时依赖）
+  host/                       原子创建事务、git 检查、LLM 候选生成、hold 状态机、RPC 分发
+  client/                     浏览器入口、poll store、草稿恢复器、本地存储、i18n 与 React TSX 组件
+scripts/                      clean.mjs、verify-build.mjs、verify-pack.mjs
+test/                         vitest 测试与真实 git Harness
+tsdown.config.ts              Host ESM 与 Client lazy-CJS bundle 配置
+```
+
+CI（`.github/workflows/ci.yml`）在每次 push 和 Pull Request 上执行类型检查、测试、构建与发布包清单校验。
+
+## 许可证
+
+[MIT](LICENSE)

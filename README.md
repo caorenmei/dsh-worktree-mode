@@ -1,88 +1,144 @@
-# Git worktrees（`@caorenmei/dsh-worktree-mode`）
+# Git worktrees (`@caorenmei/dsh-worktree-mode`)
 
-为 DeepSeek Harness 的「标准模式」增加两个工作位置下拉框，并提供首条消息分支名强制确认与原子 Git 工作树创建。
+[![CI](https://github.com/caorenmei/dsh-worktree-mode/actions/workflows/ci.yml/badge.svg)](https://github.com/caorenmei/dsh-worktree-mode/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-## 功能概览
+[简体中文](README.zh-CN.md)
 
-- **不新建 Agent 模式**：模式下拉仍是 DSH 原生预设列表（标准模式、聊天模式等），不向预设列表添加任何新条目。
-- **两个新下拉框**（当前模式为 **标准模式**、处于**空白新会话**时显示）：
-  1. **`本地 / 工作树`**（默认 **`本地`**）：选择「本地」时不做任何分支/目录改动；选择「工作树」后才布防工作树创建。
-  2. **`分支选择`**（触发器显示 `基准：<分支名>`，默认当前分支）：列出当前 HEAD、本地分支、远程默认分支和各远程分支，支持搜索。它选的是**基准分支 `from`**（新分支从哪里拉出来）。在「本地」状态下也可提前选基准分支，但**不会**对当前工作区执行 `git checkout`。
-  - 当工作区不在 Git 仓库内时，`工作树` 选项禁用（提示不是 Git 仓库），`分支选择` 下拉隐藏；切到「聊天模式」等非标准模式时两个下拉都隐藏。
-- **首条消息分支名确认（不可跳过）**：
-  - 在「工作树」下发送第一条消息时，这条消息先被挂起（此时**尚未开始 turn、尚未调用主对话模型**），插件用一次轻量 LLM 调用根据首条消息生成建议分支名候选列表。
-  - 随后弹出对话框：上方是候选分支名列表（可点选填入输入框，也可点「换一批」重新生成），下方是可自由编辑的输入框（实时 Git 分支名规则校验）。
-  - 弹窗**只有两个出口**：
-    - **「确认创建」**：按输入框里的名字 + 所选基准分支执行**原子创建工作树**。弹窗只有在创建真正成功后才自动关闭；若分支重名或创建失败，会**保持弹窗打开并原位报错**，你可以直接改名字再点确认。
-    - **「取消」**（含右上角 ×、Esc、点击遮罩）：中止创建并完整回滚（若有），撤回这条首消息，把文字退回输入框草稿，不执行任务、也不写 `turn/start`。
-  - 弹窗内**没有跳过按钮**，不会超时自动确认，也不会在失败后静默降级到原目录运行。
-  - 取消后该会话在 Host 上仍保持「工作树」布防（这样你修改草稿后直接重发会再次进入分支名确认，不会悄悄改为本地执行）。注意 DSH 在首次发出消息后会把主视图从 Hero 切到会话视图，所以取消后在输入框上方会出现一条轻量状态条 **`工作树 · 基准分支：<基准>`** 并带 **「切回本地」** 按钮——想改在原目录执行时点一下它即可清除工作树布防（弹窗打开时该状态条自动隐藏）。
-- **目录位置由内置 worktree 服务决定**：本插件挂载并复用官方 `@deepseek-ai/dsh-experimental-worktree`（`worktrees` 服务），不硬编码目录。池目录由 `worktree` 行的 `directory` 配置决定（默认 `.agents/worktrees`）。
-- **原子创建 + 成功后更新工作目录**：
-  - 内置 `worktrees.create` 内部按顺序完成「创建新分支 → 创建 worktree 检出 → `workingDirectory.set` 切换会话实时工作目录」，本插件外层再包一层事务式原子保护（预检确认分支与目标目录事先不存在、按仓库互斥、失败或取消时自动补偿回滚并复核）。
-  - 原子创建提交成功后，会话的实时工作目录（`workingDirectory` 投影）已经切到新工作树，随后才放行首条消息进入主模型循环——首个系统提示、首条请求、所有 shell/文件工具的 cwd 与沙箱根目录都在新工作树里。
-  - 注意：DSH 的 `session.header.cwd`（会话创建时的初始元数据）按设计保持不变，所以侧边栏项目分组仍显示原工作区名称；模型和工具的实际工作目录已经是 worktree。
+Standard-mode **Local / Worktree** and **base branch** selectors for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), with a **non-skippable branch-name confirmation dialog** and **atomic Git worktree creation** on the first message.
 
-## 侧边栏会话行工作树图标
+Built in strict TypeScript (separate Host and browser tsconfig programs), shipping ESM Host code with `.d.ts` declarations and a browser `__ModuleLoader__` lazy-CJS bundle. Runtime configuration is validated by a [`@deepseek-ai/schemastery`](https://www.npmjs.com/package/@deepseek-ai/schemastery) `Config` schema so it can be edited from the Plugins page.
 
-- 会话开始并在内置 worktrees 服务记录的工作树中运行时，左侧工作区会话行的尾部（时间标签后、置顶图标前）会显示一个工作树分叉小图标。
-- 鼠标悬停在会话行上时，宿主原生设计会让尾部小图标让位给行操作按钮；此时**悬停卡片**里会明确显示 `工作树：<分支>` 与完整路径说明。
-- 图标数据来自会话自身的持久投影（`worktree` 与 `workingDirectory`），刷新页面后依然准确，且不会激活或保留任何列表会话。
+## Features
 
-## 安装与卸载
+- **No new Agent mode/preset**: the mode dropdown remains the stock preset list (Standard, Chat, etc.); the preset count and entries are unchanged.
+- **Two dropdowns beside the mode chip** (only in **Standard mode** on a **blank new session**):
+  1. **`本地 / 工作树` (Local / Worktree)** — defaults to **`本地` (Local)**. Selecting Local never changes branch or directory.
+  2. **`基准：<分支>` (`Base: <branch>`)** — the **base branch `from`** that the new branch starts from (defaults to the current `HEAD`). Lists current `HEAD`, local branches, remote default branches, and branches grouped by remote, with search and keyboard navigation.
+  - In Local mode, picking a base branch only pre-stages `from` and **never runs `git checkout`** on your local checkout.
+  - When the workspace is **not a Git repository**, the `工作树` option is disabled with an explanation and the base-branch dropdown is hidden. Switching to a non-Standard preset hides both extra dropdowns.
+- **Non-skippable first-message branch confirmation**:
+  - When `工作树` is selected, the first user message is held in `agent.runMaintenance` **before `turn/start`** (the main conversation model is not called yet). An auxiliary LLM call proposes branch-name candidates.
+  - A modal shows clickable candidate suggestions (**`换一批` / Regenerate** supported) and an editable input with live Git branch-name validation.
+  - Exactly **two** outcomes — **there is no skip button**:
+    - **`确认创建` (Create worktree)**: runs the atomic transaction. The modal stays open during creation and stays open with an inline error after a failure so you can rename and retry; it closes **only** after the atomic transaction commits.
+    - **`取消` (Cancel)** (also ×, Esc, or backdrop click): aborts and rolls back any in-flight creation, withdraws **only this held message**, returns its text to the composer draft, and **never writes `turn/start`**. Messages queued by other sources are never swallowed.
+  - Never times out into auto-confirmation and never silently falls back to running in the source checkout.
+- **Explicit "Switch to local" bar after cancellation**:
+  - After cancel, the session remains worktree-staged on the Host so editing and re-sending the restored draft re-opens the confirmation modal instead of silently running locally.
+  - Because DSH switches the main view from the Hero screen to the session view after the first prompt, the Hero dropdowns unmount after cancellation. A slim status bar above the composer (`conversation.input.dock`) shows **`工作树 · 基准分支：<label>`** and a **`切回本地` (Switch to local)** button. Clicking it is an explicit user choice that clears Host staging so the next send runs in the local directory. It hides automatically while the confirmation modal is open and after worktree commit.
+- **Built-in directory pool + atomic creation + live cwd update**:
+  - Uses the official `@deepseek-ai/dsh-experimental-worktree` service (`ctx.worktrees`). Pool directory comes entirely from the built-in `worktree` row's `directory` config (default `.agents/worktrees`), never hardcoded in this plugin.
+  - Outer atomic transaction: pre-flight checks that branch and target checkout/registration do not exist (rollback therefore **never deletes pre-existing branches or folders**), per-repository common-dir serialization, execution via `worktrees.create` (branch → checkout → `workingDirectory.set`), and compensating rollback with an independent 30s timeout signal on any failure or cancellation.
+  - On success, session live `workingDirectory` projection is updated before the first message is released, so the system prompt and all tool/shell `cwd` run inside the new worktree. `session.header.cwd` metadata intentionally stays at the source workspace, so the sidebar keeps grouping the session under its original project.
+- **Worktree icon and hover details in the sidebar**:
+  - Shows a non-interactive worktree icon at the end of the sidebar session row (`sidebar.session.row.trailing`) and branch/path info in the row hover card (`sidebar.session.row.hover`).
+  - Reads only passive session-summary `projectionValues` (`worktree` and `workingDirectory`) via `useSessions` — never `bind` or `retain` sessions — and stays accurate across page refreshes.
 
-### 本地链接安装（推荐）
+## Compatibility & coexistence
 
-```text
-link:D:\Users\caoren\source\repos\dsh-worktree-mode
+- `engines.dsh`: `^0.3.0-rc.4` (supports prereleases such as `0.3.0-rc.4` through compatible `0.3.x` releases per DSH SemVer rules).
+- Requires `git` on `PATH` with `git worktree` support.
+- **Third-party `dsh-task-worktree`**: if your profile loads `dsh-task-worktree` (for example via `my-dsh-plugins`), this bundle's `cordis.patch.yml` overrides that row with `disabled: true` while this Bundle is enabled so two competing pickers and first-message hooks do not run together.
+  - Files in `my-dsh-plugins` are **never modified**, and `my-vscode-agent-bridge` is untouched.
+  - **Disabling or removing the entire `@caorenmei/dsh-worktree-mode` Bundle automatically restores `dsh-task-worktree`.**
+- **Do not enable alongside official `forge-bundle` or `tool-worktree` bundles**: they also insert the `id: worktree` row (Loader duplicate-row conflict) and/or first-message worktree logic.
+
+## Installation
+
+### 1. Local link installation (development / recommended)
+
+Requires Node `^24.22.3 || >=26.13.1` (matching DSH's own Node engine range) and pnpm 11 for building.
+
+```sh
+git clone https://github.com/caorenmei/dsh-worktree-mode.git
+cd dsh-worktree-mode
+pnpm install   # prepare script also runs the build automatically
+# or explicitly: pnpm build
 ```
 
-在 DSH **插件 → 添加插件** 中填入上面的 `link:` 路径，或通过 `plugin_manager` 的 `install_bundle` 安装。
+In DSH **Plugins → Add plugin**, add the local link path to the package root:
 
-### 从 GitHub 安装
+```text
+link:D:/path/to/dsh-worktree-mode
+```
 
-本仓库地址：`https://github.com/caorenmei/dsh-worktree-mode`（无第三方运行时依赖、无构建脚本，可直接以 Git 包安装）。建议优先本地 `link:` 安装以便实时跟随本地修改。
+- Keep the linked directory in place: `link:` references this checkout directly.
+- Since `lib/` is prebuilt locally before `link:` installation, no build-script approval is needed on `link:` install.
 
-### 与 `dsh-task-worktree` 的关系（重要）
+### 2. Install from GitHub
 
-如果你的 profile 里通过 `my-dsh-plugins` 合集启用了第三方 `dsh-task-worktree`，本插件的 `cordis.patch.yml` 会通过更高优先级的层覆盖 `disabled: true` 临时停用它，避免两个「本地模式」按钮和两套首消息逻辑同时出现：
+Add the repository in **Plugins → Add plugin** (or via `plugin_manager` `install_bundle`) using the GitHub repository spec (`https://github.com/caorenmei/dsh-worktree-mode` or `github:caorenmei/dsh-worktree-mode`).
 
-- 不会修改 `my-dsh-plugins` 仓库的任何文件。
-- **在插件页关闭整个 `dsh-worktree-mode` Bundle 或将其移除时**，这条覆盖随之失效，`dsh-task-worktree` 会自动恢复（前提是合集本身仍开启）。
-- 本插件不会停用 `my-vscode-agent-bridge`。
+- `package.json` declares `prepare` (`npm run build`), which runs `tsdown` during git package installation to generate `lib/`.
+- pnpm blocks git dependency build scripts until approved: approve the pending `prepare` build script when prompted in DSH Plugin Manager (or pass `approvedBuilds` in `plugin_manager` after explicitly approving it).
+- Package metadata declares `exports["./client"] = "./lib/client.js"` and `dsh.client` for browser discovery, and `dsh.bundle.patch` for the Loader patch layer.
 
-## 插件配置（可选）
+## Configuration
 
-在 profile 的 `cordis.patch.yml` 或插件设置里针对行 id `worktree-mode` 覆盖 `config`（注意覆盖会替换整份 `config`，请写全需要的字段）：
+### Plugin row `worktree-mode` (`config`)
 
-| 字段 | 默认值 | 说明 |
-|---|---|---|
-| `candidateCount` | `4` | 弹窗中建议分支名候选的数量（2–8） |
-| `branchPrefix` | `''` | 建议分支名统一前缀（留空则无前缀，纯内容短横线命名） |
-| `timeoutMs` | `20000` | 单次分支名 LLM 调用超时（毫秒，5000–90000） |
-| `maxInputChars` | `4000` | 送入命名模型的首条消息最大字符数 |
-| `fetchRemote` | `false` | 基准选远程跟踪分支时是否先 `git fetch` 拉最新；默认 `false` 使用本地已有远程跟踪提交 |
-| `provider` / `model` | 未设置 | 可选指定分支名命名用的模型路由；默认使用当前会话模型或全局默认模型 |
+Editable in the **Plugins** settings UI (backed by the exported `Config` schema) or in a profile patch override. Note: a non-insert patch override replaces the **entire** `config` object, so include all fields you want to set.
 
-### 工作树池目录与归档保留（内置 `worktrees` 服务的配置）
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `candidateCount` | number | `4` | Suggested branch names shown in the modal (clamped to 2–8) |
+| `branchPrefix` | string | `''` | Optional prefix for suggested branch names (empty = no prefix) |
+| `timeoutMs` | number | `20000` | Per-attempt timeout (ms) for the naming LLM call (clamped to 5,000–90,000) |
+| `maxInputChars` | number | `4000` | Maximum characters of the first message passed to the naming model (clamped to 500–32,000) |
+| `fetchRemote` | boolean | `false` | Fetch remote-tracking base branch before creating worktree when `from` is under `refs/remotes/` |
+| `provider` / `model` | string | unset | Optional explicit LLM provider/model route for naming; both must be set together. Defaults to session model, then global default model |
 
-池目录与归档清理属于内置 `worktree` 服务行（`@deepseek-ai/dsh-experimental-worktree`），不属于本插件自身配置。如需调整，在 profile `cordis.patch.yml` 覆盖 `worktree` 行（注意内置服务要求 `directory` 是仓库内的相对路径）：
+### Built-in `worktree` row pool and retention
+
+Pool location and archive cleanup belong to `@deepseek-ai/dsh-experimental-worktree` (row id `worktree`), not to this plugin. Override its `config` in profile `cordis.patch.yml` (replacement replaces the whole `config`):
 
 ```yaml
 - id: worktree
   name: '@deepseek-ai/dsh-experimental-worktree'
   config:
-    directory: .agents/worktrees   # 默认 .agents/worktrees（相对仓库根的池目录）
-    retainOnArchive: false         # 默认 false：归档创建会话时回收干净且无引用的自建 worktree 目录（分支保留）
+    directory: .agents/worktrees   # relative directory inside the repository (default .agents/worktrees)
+    retainOnArchive: false         # false: reclaim clean unreferenced self-created checkouts on archive (branches kept)
 ```
 
-默认 `retainOnArchive: false` 下，归档创建了工作树的会话时，如果工作树**干净且没有其他会话引用**，内置服务会自动回收该工作树目录（**分支和提交保留**）。设为 `true` 则归档时保留目录。
+## Usage notes & limitations
 
-## 使用须知与限制
+1. **Windows sandbox permissions**: under `workspace-write` ("工作区内修改"), creating and working in a worktree inside the repository pool works directly; however, `git add` / `git commit` inside a worktree writes to the shared `.git` directory (which lies outside the checkout's root in some layouts and is not granted by `sandbox-policy-git` on Windows). This may prompt for approval escalation or require Full access. **This plugin never changes permission settings.**
+2. **Clean checkout only**: new worktrees check out the selected base commit — uncommitted or untracked files, `node_modules`, and submodule initialization are **not** copied over.
+3. **No silent renaming**: if you confirm a branch name that already exists, the pre-flight check fails and keeps the modal open so you can pick another name (no silent `-2` suffix on your confirmed name). Rollback only removes artifacts proven absent before the transaction started.
+4. **Non-text / attachment-only first message**: LLM naming is skipped and deterministic fallback candidates are supplied; cancelling restores the text draft only (attachments must be re-added manually).
+5. **Persisted staging**: per-session dropdown selection (`env`, `from`, `label`) is saved in browser `localStorage` and re-staged to the Host on load and on `connection/reset` events (only while the session has not started). Draft backups (`localStorage`) for cancelled/aborted messages are cleared only after verified composer restoration.
 
-1. **Windows 沙箱权限**：内置 `sandbox-policy-git` 在 Windows 不注册共享 `.git` 目录写权限。从主检出创建工作树一般可行；但会话切入 worktree 后，在「工作区内修改」权限模式下执行 `git add` / `git commit` 需要写主仓库的共享 `.git` 目录（位于新工作区根之外），通常会要求审批提升权限或需要切到「完全权限」。本插件**不会自动修改你的权限策略**。
-2. **不复制未提交改动**：新工作树是指定基准 commit 的干净检出，不携带原目录未提交或未跟踪文件，不含 `node_modules`、不初始化子模块。
-3. **重名不自动改名**：因为分支名由你在弹窗里确认，若恰好与已有分支/目录重名，插件会在前置检查阶段直接报错并让你换名（不会静默加 `-2` 后缀改你的输入）。
-4. **纯附件/图片首消息**：没有文本时跳过 LLM 命名，直接给本地兜底候选名；「取消发送」只能退回纯文本草稿（图片附件本身需重新添加）。
-5. **不要与官方 Forge bundle / `tool-worktree` bundle 同时开启**：它们也会插入 `id: worktree` 行，会造成 Loader 重复行冲突。
-6. **并存时限制第三方 `dsh-task-worktree`**：见上文「与 `dsh-task-worktree` 的关系」。
+## Development
+
+- **Toolchain**: Node `^24.22.3 || >=26.13.1` and pnpm `11` (`pnpm-workspace.yaml` uses `nodeLinker: hoisted` and `autoInstallPeers: false`; DSH packages are used type-only via `devDependencies` and are never bundled). The only runtime package dependency is `@deepseek-ai/schemastery` (Host `Config` schema, kept external in `lib/index.js` and resolved locally from this package). DSH runtime compatibility is gated by `engines.dsh` so `link:` installs need no peer resolution.
+
+| Command | What it does |
+|---|---|
+| `pnpm install` | Installs dependencies and runs `prepare` (builds `lib/`) |
+| `pnpm typecheck` | Runs two strict `tsc --noEmit` programs (`tsconfig.json` for Host, `tsconfig.client.json` for browser) so Host/Client `Context` augmentations never mix |
+| `pnpm test:unit` | Runs vitest suites (shared pure rules, real-temp-git atomic rollback tests, hold lifecycle, client store & draft recovery) |
+| `pnpm build` | Cleans `lib/` via `scripts/clean.mjs` and runs `tsdown` (Host ESM + `.d.ts`, Client CJS `__ModuleLoader__` bundle) |
+| `pnpm test` | Full local gate: `typecheck` + `vitest run` + `build` + `scripts/verify-build.mjs` + `scripts/verify-pack.mjs` |
+| `node scripts/verify-build.mjs` | Checks artifact files, manifest consistency, `__ModuleLoader__` id, baseline `require()` allowlist, Host ESM import and `Config` defaults |
+| `node scripts/verify-pack.mjs` | Runs `npm pack --dry-run` and verifies packed runtime/docs files and exclusion of tests |
+
+### Project layout
+
+```text
+src/
+  index.ts                    Host entry: name, inject, Config schema, apply
+  config.ts                   Config interface, schemastery Config schema, resolveConfig clamps
+  shared/                     Pure TS shared by Host and Client (zero node:/Host imports)
+  host/                       Atomic transaction, git inspection, LLM candidates, hold state machine, RPC
+  client/                     Browser entry, poll store, draft restorer, storage, i18n, React TSX components
+scripts/                      clean.mjs, verify-build.mjs, verify-pack.mjs
+test/                         vitest suites and real-git harness
+tsdown.config.ts              Host ESM + Client lazy-CJS bundle configuration
+```
+
+CI (`.github/workflows/ci.yml`) runs typecheck, tests, build, artifact verification, and pack-list verification on every push and pull request.
+
+## License
+
+[MIT](LICENSE)

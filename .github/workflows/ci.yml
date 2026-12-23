@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  typecheck-test-build:
+    name: Typecheck, test, build and pack check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck (Host and Client programs)
+        run: pnpm typecheck
+
+      - name: Run unit and integration tests
+        run: pnpm test:unit
+
+      - name: Build bundles
+        run: pnpm build
+
+      - name: Verify build artifacts
+        run: node scripts/verify-build.mjs
+
+      - name: Verify packed npm file list
+        run: node scripts/verify-pack.mjs

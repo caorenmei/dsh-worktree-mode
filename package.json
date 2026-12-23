@@ -1,39 +1,56 @@
 {
   "name": "@caorenmei/dsh-worktree-mode",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Add Local/Worktree and base-branch selectors beside the Standard mode chip, with a mandatory branch-name confirmation dialog and atomic worktree creation on the first message.",
-  "type": "module",
+  "version": "0.2.0",
+  "description": "Local/Worktree and base-branch selectors beside the Standard mode chip, with a mandatory branch-name confirmation dialog and atomic worktree creation on the first message.",
   "license": "MIT",
+  "author": "caorenmei",
   "repository": {
     "type": "git",
-    "url": "https://github.com/caorenmei/dsh-worktree-mode.git"
+    "url": "git+https://github.com/caorenmei/dsh-worktree-mode.git"
+  },
+  "bugs": {
+    "url": "https://github.com/caorenmei/dsh-worktree-mode/issues"
+  },
+  "homepage": "https://github.com/caorenmei/dsh-worktree-mode#readme",
+  "publishConfig": {
+    "access": "public"
   },
   "keywords": [
     "dsh",
     "deepseek-harness",
     "dsh-plugin",
+    "cordis",
     "git",
     "worktree",
     "branch"
   ],
-  "engines": {
-    "dsh": "^0.3.0-rc.4"
-  },
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/index.d.ts",
   "exports": {
-    ".": "./index.js",
-    "./client": "./client.js",
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": "./lib/client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
   },
   "files": [
-    "index.js",
-    "client.js",
-    "lib",
+    "lib/index.js",
+    "lib/index.d.ts",
+    "lib/client.js",
+    "lib/client.js.map",
+    "lib/*.js.map",
     "cordis.patch.yml",
-    "locale/*.json",
     "icon.svg",
-    "README.md"
+    "locale/*.json",
+    "LICENSE",
+    "README.md",
+    "README.zh-CN.md",
+    "src"
   ],
   "dsh": {
     "bundle": {
@@ -48,5 +65,45 @@
         "@deepseek-ai/dsh-api-remotes"
       ]
     }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.4",
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "scripts": {
+    "clean": "node scripts/clean.mjs",
+    "build": "node scripts/clean.mjs && tsdown && node scripts/post-build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
+    "test:unit": "vitest run",
+    "test": "npm run typecheck && vitest run && npm run build && node scripts/verify-build.mjs && node scripts/verify-pack.mjs",
+    "prepare": "npm run build",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run test"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.2.1",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-api-remotes": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-locale": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-agent-preset": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-conversation": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-experimental-worktree": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-working-directory": "0.3.0-rc.4",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsdown": "0.22.14",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
   }
 }
