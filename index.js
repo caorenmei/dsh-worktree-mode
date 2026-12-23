@@ -591,31 +591,45 @@ export function apply(ctx, rawConfig = {}) {
       busyRegen: h.busyRegen,
       createStage: h.createStage,
       uiSeq: h.uiSeq,
+      candSeq: h.candSeq || 0,
+      errorSeq: h.errorSeq || 0,
     }
   }
 
-  function clearSessionInbox(agent) {
+  /** Remove transient working-directory notices only (never user prompts). */
+  function removeNoticeMessages(agent) {
     try {
       const inbox = agent.inbox
       if (!inbox) return
-      for (let pass = 0; pass < 4; pass++) {
-        const pending = [...(inbox.nextStep || []), ...(inbox.nextTurn || [])]
-        if (pending.length === 0) break
-        for (const m of pending) {
-          try { inbox.remove(m.id) } catch {}
-        }
-      }
-      if (holdsMessageStillThere(inbox)) {
-        // last resort: remove by located entries again
-        for (const m of [...(inbox.nextStep || []), ...(inbox.nextTurn || [])]) {
+      for (const m of [...(inbox.nextStep || [])]) {
+        if (m?.source?.kind === 'working-directory') {
           try { inbox.remove(m.id) } catch {}
         }
       }
     } catch {}
   }
 
-  function holdsMessageStillThere(inbox) {
-    return (inbox.nextStep?.length || 0) + (inbox.nextTurn?.length || 0) > 0
+  /**
+   * Cancel/abort removes ONLY this hold's own held message plus stale cwd notices,
+   * never messages other sessions/processes or the user queued afterwards.
+   */
+  function removeHeldMessageFromInbox(agent, hold) {
+    try {
+      if (hold?.message?.id && agent.inbox) agent.inbox.remove(hold.message.id)
+    } catch {}
+    removeNoticeMessages(agent)
+  }
+
+  /** On successful commit, keep at most the latest cwd notice for the first claim. */
+  function keepLatestWorkingDirectoryNotice(agent) {
+    try {
+      const inbox = agent.inbox
+      if (!inbox) return
+      const notices = (inbox.nextStep || []).filter(m => m?.source?.kind === 'working-directory')
+      for (let i = 0; i < notices.length - 1; i++) {
+        try { inbox.remove(notices[i].id) } catch {}
+      }
+    } catch {}
   }
 
   function describeCreateFailure(res) {
@@ -641,6 +655,8 @@ export function apply(ctx, rawConfig = {}) {
         if (hold.needCandidates) {
           hold.phase = 'naming'
           hold.busyRegen = hold.candidates.length > 0
+          hold.error = null
+          hold.failedBranch = undefined
           hold.uiSeq++
           const llmAbort = new AbortController()
           let existing = new Set()
@@ -667,12 +683,21 @@ export function apply(ctx, rawConfig = {}) {
           if (first.kind === 'action') {
             llmAbort.abort()
             pendingAction = first.action
+            if (first.action.type === 'choose') {
+              // User chose their own typed name before LLM finished: never re-run naming after failure.
+              hold.needCandidates = false
+              if (hold.candidates.length === 0) {
+                hold.candidates = completeCandidates([], hold.text, existing, cfg.candidateCount, cfg.branchPrefix)
+                hold.candSeq = (hold.candSeq || 0) + 1
+              }
+            }
           } else {
             hold.candidates = first.list
             hold.needCandidates = false
             hold.busyRegen = false
             hold.phase = 'choosing-name'
             hold.lastBranch = hold.candidates[0] || ''
+            hold.candSeq = (hold.candSeq || 0) + 1
             hold.uiSeq++
           }
         }
@@ -707,6 +732,7 @@ export function apply(ctx, rawConfig = {}) {
 
           if (res.ok && !hold.cancelRequested && !outerSignal.aborted) {
             hold.succeeded = true
+            keepLatestWorkingDirectoryNotice(agent)
             holds.delete(hold.sessionId)
             stageBySession.delete(hold.sessionId)
             statusBySession.set(hold.sessionId, { phase: 'ready', branch: res.worktree.branch, path: res.worktree.path })
@@ -718,6 +744,7 @@ export function apply(ctx, rawConfig = {}) {
 
           // Rolled back cleanly (or reported leftover details): keep the SAME maintenance hold alive.
           // Driver remains latched, no turn/start written, modal stays open for another name or cancel.
+          removeNoticeMessages(agent)
           hold.phase = 'choosing-name'
           hold.lastBranch = action.branch
           hold.failedBranch = action.branch
@@ -735,8 +762,9 @@ export function apply(ctx, rawConfig = {}) {
       try {
         if (!hold.succeeded) {
           // INVARIANT: without an atomic worktree commit, never leave pending inbox work that could
-          // wake a turn in the source checkout once maintenance finishes.
-          clearSessionInbox(agent)
+          // cause THIS held message to run in the source checkout once maintenance finishes.
+          // Only remove our own held message (never messages queued by others meanwhile).
+          removeHeldMessageFromInbox(agent, hold)
           holds.delete(hold.sessionId)
           if (!hold.cancelRequested) {
             restoreDrafts.set(hold.sessionId, { text: hold.text, nonce: ++draftNonce })
@@ -746,6 +774,7 @@ export function apply(ctx, rawConfig = {}) {
       } catch (cleanupError) {
         ctx.logger?.warn?.(`worktree-mode: hold cleanup error: ${errorMessageOf(cleanupError)}`)
       } finally {
+        hold.finished = true
         hold.settled.resolve()
       }
     }
@@ -797,6 +826,9 @@ export function apply(ctx, rawConfig = {}) {
           succeeded: false,
           createAbort: new AbortController(),
           uiSeq: 1,
+          candSeq: 0,
+          errorSeq: 0,
+          finished: false,
           settled: Promise.withResolvers(),
         }
         holds.set(sessionId, hold)
@@ -991,18 +1023,21 @@ export function apply(ctx, rawConfig = {}) {
         }
         case 'cancel-send': {
           const sid = typeof payload?.sessionId === 'string' ? payload.sessionId : ''
+          if (!holds.has(sid) && statusBySession.get(sid)?.phase === 'ready') {
+            // Worktree committed right before cancel arrived; turn is already starting, do not restore duplicate draft.
+            return ok({ accepted: false, alreadyCreated: true, text: '' })
+          }
           const hold = holds.get(sid)
           if (!hold) {
             return ok({ accepted: false, text: typeof payload?.fallbackText === 'string' ? payload.fallbackText : '' })
           }
           hold.cancelRequested = true
+          restoreDrafts.delete(sid)
           try { hold.createAbort.abort(new Error('user cancelled')) } catch {}
           pushHoldAction(hold, { type: 'cancel' })
-          await Promise.race([hold.settled.promise, withTimeoutPromise(25_000)])
+          await Promise.race([hold.settled.promise, withTimeoutPromise(35_000)])
           const text = hold.text
-          holds.delete(sid)
-          restoreDrafts.delete(sid)
-          return ok({ text })
+          return ok({ text, settled: Boolean(hold.finished) })
         }
         default:
           return fail('worktree-mode/unknown-endpoint', `未知的 RPC 端点：${String(endpoint)}`)

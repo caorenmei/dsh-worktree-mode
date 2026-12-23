@@ -18,6 +18,7 @@ window.__ModuleLoader__.load({
 
     const RPC_CHANNEL = '/worktree-mode';
     const STATE_KEY_PREFIX = 'dsh-worktree-mode.state.';
+    const DRAFT_BACKUP_PREFIX = 'dsh-worktree-mode.draftBackup.';
 
     // ── Locale dictionaries ───────────────────────────────────────────────
 
@@ -32,6 +33,9 @@ window.__ModuleLoader__.load({
       nonGitDesc: '当前工作区不是 Git 仓库，无法使用工作树',
       checkingGitDesc: '正在检查当前工作区是否为 Git 仓库…',
       baseMenuHint: '基准分支（新分支从这里拉出）',
+      baseTriggerPrefix: '基准：',
+      currentTag: '当前',
+      remoteDefaultGroup: '远程默认分支',
       baseDefaultTag: '当前 HEAD',
       baseDefaultGroup: '默认',
       localGroup: '本地分支',
@@ -60,11 +64,11 @@ window.__ModuleLoader__.load({
       stagePrepare: '正在准备基准与目录…',
       stageFetch: '正在获取远程基准分支…',
       stageCheckout: '正在创建工作树并切换会话工作目录…',
-      enterHint: '确认后才会创建并开始；取消会把首条消息退回输入框草稿。',
+      enterHint: '确认后才会创建并开始；取消会把首条消息退回输入框草稿（如需改在原目录执行，请先切回「本地」）。',
       closeAria: '取消并关闭',
       iconAria: '工作树会话',
       iconTipPrefix: '工作树分支',
-      hoverWorktreePrefix: '工作树',
+      hoverWorktreePrefix: '工作树：',
     };
 
     const en = {
@@ -78,6 +82,9 @@ window.__ModuleLoader__.load({
       nonGitDesc: 'This workspace is not a Git repository, so worktrees are unavailable',
       checkingGitDesc: 'Checking whether the workspace is a Git repository…',
       baseMenuHint: 'Base branch (new branch starts from here)',
+      baseTriggerPrefix: 'Base: ',
+      currentTag: 'current',
+      remoteDefaultGroup: 'Remote default branches',
       baseDefaultTag: 'Current HEAD',
       baseDefaultGroup: 'HEAD',
       localGroup: 'Local branches',
@@ -106,11 +113,11 @@ window.__ModuleLoader__.load({
       stagePrepare: 'Preparing base revision and directory…',
       stageFetch: 'Fetching remote base branch…',
       stageCheckout: 'Checking out worktree and switching session working directory…',
-      enterHint: 'Creation runs only after confirmation; Cancel returns your first message to the composer draft.',
+      enterHint: 'Creation runs only after confirmation; Cancel returns your first message to the draft (switch Local / Worktree back to Local to run locally).',
       closeAria: 'Cancel and close',
       iconAria: 'Worktree session',
       iconTipPrefix: 'Worktree branch',
-      hoverWorktreePrefix: 'Worktree',
+      hoverWorktreePrefix: 'Worktree: ',
     };
 
     // ── Client-side Git branch validation (mirrors lib/core.mjs rules) ────
@@ -240,8 +247,8 @@ window.__ModuleLoader__.load({
     // ── Styles (theme tokens only, classes prefixed wtm-) ─────────────────
 
     const CSS_TEXT = `
-.wtm-seat-group { display: inline-flex; align-items: center; gap: 4px; min-width: 0; position: relative; }
-.wtm-dd-anchor { position: relative; display: inline-flex; align-items: center; min-width: 0; }
+.wtm-seat-group { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; position: relative; }
+.wtm-dd-anchor { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
 .wtm-trigger {
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 230px;
   min-height: 28px; padding: 0 8px; border: none; border-radius: var(--dsw-radius-sm);
@@ -254,6 +261,7 @@ window.__ModuleLoader__.load({
 .wtm-trigger.is-accent { color: var(--dsw-alias-brand-primary); }
 .wtm-trigger-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wtm-chevron { flex: none; color: var(--dsw-alias-label-caption); display: inline-flex; }
+.wtm-seat-icon { flex: none; color: var(--dsw-alias-label-primary); display: inline-flex; }
 
 .wtm-menu {
   box-sizing: border-box; position: fixed; z-index: 1200;
@@ -272,7 +280,8 @@ window.__ModuleLoader__.load({
   font-size: 13px; line-height: 20px; cursor: pointer;
 }
 .wtm-option:hover:not(:disabled), .wtm-option:focus-visible { background: var(--dsw-alias-interactive-bg-hover); outline: none; }
-.wtm-option:disabled, .wtm-option[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+.wtm-option:disabled, .wtm-option[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
+.wtm-option:disabled .wtm-option-desc { color: var(--dsw-alias-label-secondary); }
 .wtm-option-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .wtm-option-name { font-size: 13px; line-height: 19px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
 .wtm-option-desc { font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-caption); white-space: normal; }
@@ -615,7 +624,9 @@ window.__ModuleLoader__.load({
           doc.removeEventListener('keydown', onKeyDown, true);
           const idx = modalStack.indexOf(layer);
           if (idx !== -1) modalStack.splice(idx, 1);
-          if (previousActive && typeof previousActive.focus === 'function' && previousActive.isConnected) {
+          const activeNow = doc.activeElement;
+          const focusIsUnclaimed = !activeNow || activeNow === doc.body || activeNow === doc.documentElement;
+          if (focusIsUnclaimed && previousActive && typeof previousActive.focus === 'function' && previousActive.isConnected) {
             try { previousActive.focus({ preventScroll: true }); } catch (_e) {}
           }
         };
@@ -654,21 +665,26 @@ window.__ModuleLoader__.load({
       const [fieldError, setFieldError] = useState('');
       const [rpcBusy, setRpcBusy] = useState(false);
       const manualEditedRef = React.useRef(Boolean(hold.failedBranch));
-      const seenUiSeqRef = React.useRef(hold.uiSeq);
+      const seenErrorSeqRef = React.useRef(hold.errorSeq || 0);
+      const seenCandSeqRef = React.useRef(hold.candSeq || 0);
 
       React.useEffect(() => {
-        if (hold.uiSeq === seenUiSeqRef.current) return;
-        seenUiSeqRef.current = hold.uiSeq;
-        if (hold.phase === 'choosing-name' && hold.error && hold.failedBranch !== undefined) {
+        const errSeq = hold.errorSeq || 0;
+        if (errSeq !== seenErrorSeqRef.current) {
+          seenErrorSeqRef.current = errSeq;
           setInputValue(hold.lastBranch || hold.failedBranch || '');
           manualEditedRef.current = true;
           setFieldError('');
           return;
         }
-        if (hold.phase === 'choosing-name' && hold.candidates.length > 0 && !manualEditedRef.current) {
-          setInputValue(hold.candidates[0]);
+        const candSeq = hold.candSeq || 0;
+        if (candSeq !== seenCandSeq.current) {
+          seenCandSeq.current = candSeq;
+          if (hold.phase === 'choosing-name' && hold.candidates.length > 0 && !manualEditedRef.current) {
+            setInputValue(hold.candidates[0]);
+          }
         }
-      }, [hold.uiSeq, hold.phase, hold.candidates, hold.lastBranch, hold.failedBranch, hold.error]);
+      }, [hold.errorSeq, hold.candSeq, hold.phase, hold.candidates, hold.lastBranch, hold.failedBranch]);
 
       const creating = hold.phase === 'creating';
       const validation = validateClient(inputValue);
@@ -781,6 +797,7 @@ window.__ModuleLoader__.load({
             placeholder: t('modalInputPlaceholder'),
             'data-modal-autofocus': true,
             'aria-invalid': invalidShown ? 'true' : 'false',
+            disabled: Boolean(rpcBusy || canceling),
             onChange: (e) => {
               manualEditedRef.current = true;
               setInputValue(e.target.value);
@@ -889,23 +906,72 @@ window.__ModuleLoader__.load({
       };
       const modalT = makeT();
 
-      // Draft helpers (never clobber newer user input; focus composer afterwards).
-      function restoreDraftToComposer(sessionId, text) {
-        if (!sessionId || typeof text !== 'string' || !text) return;
+      // Draft helpers: localStorage durability backup first, then verified composer write (with retain).
+      function draftInputForBinding(binding) {
+        const conv = ctx.get('conversation');
+        if (!binding || !conv || !conv.input || typeof conv.input.for !== 'function') return null;
+        try { return conv.input.for(binding.ctx); } catch (_e) { return null; }
+      }
+
+      function tryWriteDraftOnInput(input, text) {
+        if (!input || typeof input.setDraft !== 'function') return false;
         try {
-          const sessions = ctx.get('sessions');
-          const conv = ctx.get('conversation');
-          const binding = sessions && typeof sessions.binding === 'function' ? sessions.binding(sessionId) : undefined;
-          const input = binding && conv && conv.input ? conv.input.for(binding.ctx) : null;
-          if (!input || typeof input.setDraft !== 'function') return;
-          let current = '';
-          try { current = input.state && input.state.getSnapshot ? (input.state.getSnapshot().draft || '') : ''; } catch (_e) {}
-          const next = current.trim() ? `${text}\n${current}` : text;
+          const snap = input.state && input.state.getSnapshot ? input.state.getSnapshot() : null;
+          if (snap && snap.phase && snap.phase !== 'plain') return false;
+          const current = (snap && typeof snap.draft === 'string') ? snap.draft : '';
+          // Idempotent: if text already present in draft, treat as already restored.
+          if (current.includes(text)) return true;
+          const next = current.trim() ? `${current}\n${text}` : text;
           input.setDraft(next);
-          try { input.focus && input.focus(); } catch (_e) {}
-        } catch (err) {
-          console.error('worktree-mode: restore draft failed', err);
+          const after = input.state && input.state.getSnapshot ? input.state.getSnapshot() : null;
+          const afterDraft = after && typeof after.draft === 'string' ? after.draft : '';
+          if (afterDraft.includes(text)) {
+            try { input.focus && input.focus(); } catch (_e) {}
+            return true;
+          }
+          return false;
+        } catch (_e) {
+          return false;
         }
+      }
+
+      async function restoreDraftToComposer(sessionId, text) {
+        if (!sessionId || typeof text !== 'string' || !text) return true;
+        const backupKey = DRAFT_BACKUP_PREFIX + sessionId;
+        try { localStorage.setItem(backupKey, text); } catch (_e) {}
+
+        const sessions = ctx.get('sessions');
+        // 1. Fast path if session is already retained in current UI.
+        try {
+          const existing = sessions && typeof sessions.binding === 'function' ? sessions.binding(sessionId) : undefined;
+          if (existing && tryWriteDraftOnInput(draftInputForBinding(existing), text)) {
+            try { localStorage.removeItem(backupKey); } catch (_e) {}
+            return true;
+          }
+        } catch (_e) {}
+
+        // 2. Temporary retain so restore works even when user switched away from this session.
+        if (sessions && typeof sessions.retain === 'function') {
+          let ref = null;
+          try {
+            ref = sessions.retain(sessionId, { source: 'gateway' });
+            for (let attempt = 0; attempt < 20; attempt++) {
+              if (tryWriteDraftOnInput(draftInputForBinding(ref.binding), text)) {
+                try { localStorage.removeItem(backupKey); } catch (_e) {}
+                return true;
+              }
+              await new Promise(r => setTimeout(r, 150));
+            }
+          } catch (err) {
+            console.warn('worktree-mode: draft restore retain retry ended', err);
+          } finally {
+            if (ref && typeof ref.release === 'function') {
+              try { ref.release(); } catch (_e) {}
+            }
+          }
+        }
+        // Keep localStorage backup; next hero mount for this session will re-attempt and apply it.
+        return false;
       }
 
       // Read localStorage staged env/from for one sessionId.
@@ -1089,6 +1155,15 @@ window.__ModuleLoader__.load({
           return () => { cancelled = true; };
         }, [cwd]);
 
+        // Re-apply any pending localStorage draft backup for this session (e.g. after switching away and back).
+        React.useEffect(() => {
+          if (!sessionId) return;
+          try {
+            const backup = localStorage.getItem(DRAFT_BACKUP_PREFIX + sessionId);
+            if (backup) void restoreDraftToComposer(sessionId, backup).catch(() => {});
+          } catch (_e) {}
+        }, [sessionId]);
+
         // Auto switch env back to local if workspace is not a git repository.
         const isGitRepo = Boolean(gitInfo && gitInfo.isGit);
         React.useEffect(() => {
@@ -1185,7 +1260,7 @@ window.__ModuleLoader__.load({
             onToggle: () => setModeMenuOpen(v => !v),
             onClose: () => setModeMenuOpen(false),
             menuWidth: 280,
-            icon: h('span', { className: 'wtm-chevron', 'aria-hidden': true }, WorktreeModeGlyph()),
+            icon: h('span', { className: 'wtm-seat-icon', 'aria-hidden': true }, WorktreeModeGlyph()),
             children: optionsShown.map((o) => {
               const tx = presetText(o);
               return h(OptionRow, {
@@ -1221,7 +1296,7 @@ window.__ModuleLoader__.load({
                 },
               }),
               h(OptionRow, {
-                key: 'wt', selected: env === 'worktree', disabled: gitInfo ? !isGitRepo : false,
+                key: 'wt', selected: env === 'worktree', disabled: !gitInfo || !isGitRepo,
                 name: t('worktreeLabel'),
                 desc: gitInfo ? (isGitRepo ? t('worktreeDesc') : t('nonGitDesc')) : t('checkingGitDesc'),
                 icon: WorktreeSvg(14),
@@ -1245,11 +1320,11 @@ window.__ModuleLoader__.load({
             const matches = (name) => !queryLower || String(name).toLowerCase().includes(queryLower);
 
             const optionItems = [];
-            const headLabelText = `${gitInfo.headLabel || 'HEAD'} (${t('baseDefaultTag')})`;
+            const headLabelText = `${gitInfo.headLabel || 'HEAD'} (HEAD)`;
             const headMatches = matches(headLabelText) || matches('HEAD');
             if (headMatches) {
               optionItems.push(h(OptionRow, {
-                key: '__head__', selected: baseFrom === null, name: headLabelText, tag: t('baseDefaultGroup'),
+                key: '__head__', selected: baseFrom === null, name: headLabelText, tag: t('currentTag'),
                 onSelect: () => {
                   setBaseFrom(null);
                   setBaseLabel(gitInfo.headLabel || 'HEAD');
@@ -1266,7 +1341,6 @@ window.__ModuleLoader__.load({
               key: 'def:' + d.ref,
               selected: baseFrom === d.ref,
               name: d.name,
-              tag: t('remoteDefaultTag'),
               onSelect: () => {
                 setBaseFrom(d.ref);
                 setBaseLabel(d.name);
@@ -1276,7 +1350,7 @@ window.__ModuleLoader__.load({
             }));
 
             const localBranches = (Array.isArray(gitInfo.local) ? gitInfo.local : [])
-              .filter(b => b.ref !== gitInfo.currentRef && matches(b.name));
+              .filter(b => matches(b.name));
             const localRows = localBranches.map(b => h(OptionRow, {
               key: b.ref, selected: baseFrom === b.ref, name: b.name,
               onSelect: () => {
@@ -1309,7 +1383,7 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'wtm-menu-status' }, branchMenuLoading ? t('checkingGitDesc') : t('branchEmpty'))
               : [
                 optionItems,
-                defaultRows.length ? h('div', { key: 'lg1', className: 'wtm-group-label' }, t('baseDefaultGroup')) : null,
+                defaultRows.length ? h('div', { key: 'lg1', className: 'wtm-group-label' }, t('remoteDefaultGroup')) : null,
                 defaultRows,
                 localRows.length ? h('div', { key: 'lg2', className: 'wtm-group-label' }, t('localGroup')) : null,
                 localRows,
@@ -1317,7 +1391,7 @@ window.__ModuleLoader__.load({
               ];
 
             branchDropdown = h(Dropdown, {
-              label: displayBaseLabel,
+              label: t('baseTriggerPrefix') + displayBaseLabel,
               title: env === 'local' ? t('baseInLocalTip') : t('baseTip'),
               open: branchMenuOpen,
               onToggle: () => {
@@ -1329,10 +1403,12 @@ window.__ModuleLoader__.load({
               menuWidth: 270,
               icon: WorktreeSvg(14),
               children: [
+                h('div', { key: 'h', className: 'wtm-menu-head' }, t('baseMenuHint')),
                 h('div', { key: 'search', className: 'wtm-search-wrap' },
                   h('input', {
                     className: 'wtm-search',
                     type: 'text',
+                    autoFocus: true,
                     value: branchQuery,
                     placeholder: t('branchSearchPlaceholder'),
                     onChange: (e) => setBranchQuery(e.target.value),
@@ -1389,7 +1465,7 @@ window.__ModuleLoader__.load({
         const branch = nl === -1 ? key : key.slice(0, nl);
         const path = nl === -1 ? '' : key.slice(nl + 1);
         return h('div', { className: 'wtm-hover-line', title: path || branch },
-          h('div', { className: 'wtm-hover-main' }, WorktreeSvg(12), h('span', null, `${t('hoverWorktreePrefix')}: ${branch}`)),
+          h('div', { className: 'wtm-hover-main' }, WorktreeSvg(12), h('span', null, `${t('hoverWorktreePrefix')}${branch}`)),
           path ? h('div', { className: 'wtm-hover-path' }, path) : null);
       }
 
@@ -1409,7 +1485,7 @@ window.__ModuleLoader__.load({
             if (!d || typeof d.nonce !== 'number') continue;
             if (appliedDraftNonces.get(sid) === d.nonce) continue;
             appliedDraftNonces.set(sid, d.nonce);
-            restoreDraftToComposer(sid, d.text);
+            void restoreDraftToComposer(sid, d.text).catch(() => {});
             rpc('ack-draft', { sessionId: sid, nonce: d.nonce }).catch(() => {});
           }
         }, [snap.restoreDrafts]);
@@ -1435,13 +1511,15 @@ window.__ModuleLoader__.load({
           setCancelingId(chosen.sessionId);
           try {
             const res = await rpc('cancel-send', { sessionId: chosen.sessionId, fallbackText: chosen.text });
-            if (res && res.ok) {
-              // Host confirmed hold removal (or hold already gone): restore draft once and refresh poll.
-              const text = res.value && typeof res.value.text === 'string' ? res.value.text : chosen.text;
-              restoreDraftToComposer(chosen.sessionId, text);
+            if (res && res.ok && !(res.value && res.value.alreadyCreated)) {
+              // Refresh poll first so modal unmounts, then restore draft & focus composer.
+              await refreshPoll();
+              await new Promise(r => setTimeout(r, 0));
+              const text = res.value && typeof res.value.text === 'string' && res.value.text ? res.value.text : chosen.text;
+              await restoreDraftToComposer(chosen.sessionId, text);
+            } else {
+              await refreshPoll();
             }
-            // If cancel RPC failed at transport level (res not ok), keep modal open so user can retry.
-            await refreshPoll();
           } catch (_err) {
             // Keep modal open on transport failure; never hide a still-active Host hold behind user's back.
             try { await refreshPoll(); } catch (_e) {}
