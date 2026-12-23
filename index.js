@@ -999,7 +999,11 @@ export function apply(ctx, rawConfig = {}) {
           for (const h of holds.values()) holdViews.push(holdPublicView(h))
           const drafts = {}
           for (const [sid, d] of restoreDrafts.entries()) drafts[sid] = { ...d }
-          return ok({ holds: holdViews, restoreDrafts: drafts })
+          const stages = {}
+          for (const [sid, s] of stageBySession.entries()) {
+            if (s && s.env === 'worktree') stages[sid] = { env: 'worktree', label: s.label || 'HEAD', from: s.from || null }
+          }
+          return ok({ holds: holdViews, restoreDrafts: drafts, stages })
         }
         case 'ack-draft': {
           const sid = typeof payload?.sessionId === 'string' ? payload.sessionId : ''

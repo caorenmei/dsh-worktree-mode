@@ -69,6 +69,9 @@ window.__ModuleLoader__.load({
       iconAria: '工作树会话',
       iconTipPrefix: '工作树分支',
       hoverWorktreePrefix: '工作树：',
+      switchToLocalBtn: '切回本地',
+      switchingText: '切换中…',
+      stagedBarTip: '当前已暂存为工作树执行；若首消息被取消，可点右侧按钮切回本地目录执行。',
     };
 
     const en = {
@@ -118,6 +121,9 @@ window.__ModuleLoader__.load({
       iconAria: 'Worktree session',
       iconTipPrefix: 'Worktree branch',
       hoverWorktreePrefix: 'Worktree: ',
+      switchToLocalBtn: 'Switch to local',
+      switchingText: 'Switching…',
+      stagedBarTip: 'Staged for worktree execution. After cancelling the first message, use this button to switch back to local.',
     };
 
     // ── Client-side Git branch validation (mirrors lib/core.mjs rules) ────
@@ -1484,6 +1490,54 @@ window.__ModuleLoader__.load({
         return svgIcon(['M8 2.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM3.2 13.2c.6-2.3 2.4-3.5 4.8-3.5s4.2 1.2 4.8 3.5'], 14);
       }
 
+      // ── Slim staged-worktree status bar above composer (post-cancel escape hatch) ──
+
+      function WorktreeStagedBar(props) {
+        const t = props.t || tFallback;
+        const snap = useStoreValue(store);
+        const [switching, setSwitching] = useState(false);
+        const sessionId = props.sessionId;
+        if (!sessionId || !snap) return null;
+        const st = snap.stages && snap.stages[sessionId];
+        if (!st || st.env !== 'worktree') return null;
+        if (Array.isArray(snap.holds) && snap.holds.some(h => h.sessionId === sessionId)) return null;
+
+        const handleSwitchLocal = () => {
+          if (switching) return;
+          setSwitching(true);
+          void rpc('stage', { sessionId, env: 'local', from: null, label: '' })
+            .then(() => refreshPoll())
+            .catch(() => {})
+            .finally(() => setSwitching(false));
+        };
+
+        return h('div', { style: { display: 'flex', width: '100%', justifyContent: 'flex-start', marginBottom: '4px' } },
+          h('div', {
+            className: 'wtm-staged-bar',
+            title: t('stagedBarTip'),
+            style: {
+              display: 'inline-flex', alignItems: 'center', gap: '8px', maxWidth: '100%',
+              padding: '3px 6px 3px 10px', borderRadius: 'var(--dsw-radius-md)',
+              background: 'var(--dsw-alias-bg-layer-1)', border: '0.5px solid var(--dsw-alias-border-l2)',
+              fontSize: '12px', lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)',
+            },
+          },
+          h('span', { style: { color: 'var(--dsw-alias-brand-primary)', fontWeight: 500, flex: 'none' } }, t('worktreeLabel')),
+          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } },
+            t('modalBaseLabel') + (st.label || 'HEAD')),
+          h('button', {
+            type: 'button',
+            'data-wtm-switch-local': 'true',
+            disabled: switching,
+            onClick: handleSwitchLocal,
+            style: {
+              flex: 'none', padding: '1px 8px', borderRadius: 'var(--dsw-radius-sm)',
+              border: '0.5px solid var(--dsw-alias-border-l2)', background: 'transparent',
+              color: 'var(--dsw-alias-label-primary)', fontSize: '12px', lineHeight: '18px', cursor: 'pointer',
+            },
+          }, switching ? t('switchingText') : t('switchToLocalBtn'))));
+      }
+
       // ── Sidebar session-row worktree icon & hover line ──────────────────
 
       function WorktreeRowIcon(props) {
@@ -1596,6 +1650,13 @@ window.__ModuleLoader__.load({
         order: 50,
         locale: 'worktreeMode',
       }, BranchNameModalHost));
+
+      ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock',
+        id: 'worktree-mode.staged-bar',
+        order: 5,
+        locale: 'worktreeMode',
+      }, WorktreeStagedBar));
 
       ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
         name: 'sidebar.session.row.trailing',
