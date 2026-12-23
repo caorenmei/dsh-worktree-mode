@@ -1,0 +1,21 @@
+# Worktree environment selectors for Standard mode.
+# Uses the built-in WorktreeService so checkout pool directory and archive retention
+# stay governed by that service's own config (`worktree` row).
+
+- insert:
+    - id: worktree
+      name: '@deepseek-ai/dsh-experimental-worktree'
+    - id: worktree-mode
+      name: '@caorenmei/dsh-worktree-mode'
+      config:
+        candidateCount: 4
+        branchPrefix: ''
+        timeoutMs: 20000
+        maxInputChars: 4000
+        fetchRemote: false
+
+# Temporarily disable the third-party dsh-task-worktree plugin mounted by my-dsh-plugins
+# so two "local mode" pickers and two first-message hooks do not compete.
+# Turning off / removing this whole bundle restores dsh-task-worktree automatically.
+- id: dsh-task-worktree
+  disabled: true
