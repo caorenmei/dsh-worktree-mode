@@ -5,9 +5,17 @@ import { DRAFT_BACKUP_PREFIX, createDraftRestorer } from './draft'
 import { dictionaries } from './i18n'
 import { collectSavedWorktreeStages } from './storage'
 import { createBranchNameModalHost } from './components/BranchNameModalHost'
+import { createDeleteWorktreeModalHost } from './components/DeleteWorktreeModal'
 import { createStandardWorktreeSeat } from './components/StandardWorktreeSeat'
 import { createWorktreeIndicators } from './components/WorktreeRowIndicators'
-import type { ClientEffectContextLike } from './types'
+import {
+  archiveViaWorkspaceController,
+  createDeleteWorktreeStore,
+  createSessionMenuContribution,
+  executeDeleteAndArchive,
+  initialDeleteModalState,
+} from './delete-worktree'
+import type { ClientEffectContextLike, ContextMenusLike } from './types'
 
 export const inject = ['slots', 'sessions', 'locale', 'connection', 'remote', 'remote.agentPresets']
 
@@ -101,6 +109,86 @@ export function apply(ctx: ClientEffectContextLike): void {
     getStorage: getGlobalStorage,
   })
 
+  const deleteStore = createDeleteWorktreeStore()
+  const archiveSessionViaHost = archiveViaWorkspaceController((name) => ctx.get(name))
+
+  const openDeleteModal = async (sessionId: string): Promise<void> => {
+    const cur = deleteStore.getSnapshot()
+    if (cur.deleting) return
+    deleteStore.set({ ...initialDeleteModalState(), open: true, sessionId, loading: true })
+    try {
+      const res = await rpc('inspect-worktree-delete', { sessionId })
+      const snap = deleteStore.getSnapshot()
+      if (!snap.open || snap.sessionId !== sessionId || snap.deleting) return
+      if (res && res.ok && res.value) {
+        deleteStore.set({ ...snap, loading: false, info: res.value as NonNullable<typeof snap.info>, error: null })
+      } else {
+        const msg = res && !res.ok && res.error?.message ? res.error.message : tFallback('deleteWorktreeFailed')
+        deleteStore.set({ ...snap, loading: false, error: msg })
+      }
+    } catch (e) {
+      const snap = deleteStore.getSnapshot()
+      if (!snap.open || snap.sessionId !== sessionId) return
+      deleteStore.set({ ...snap, loading: false, error: String((e as { message?: unknown })?.message || e) })
+    }
+  }
+
+  const closeDeleteModal = (): void => {
+    if (deleteStore.getSnapshot().deleting) return
+    deleteStore.set(initialDeleteModalState())
+  }
+
+  const confirmDeleteModal = async (): Promise<void> => {
+    const st = deleteStore.getSnapshot()
+    if (!st.open || !st.info || st.deleting || st.loading || st.info.locked) return
+    deleteStore.set({ ...st, deleting: true, error: null })
+    const result = await executeDeleteAndArchive({
+      sessionId: st.sessionId,
+      rpc,
+      archiveSession: archiveSessionViaHost,
+      skipWorktreeDelete: st.worktreeDeleted,
+    })
+    const latest = deleteStore.getSnapshot()
+    if (result.stage === 'done') {
+      deleteStore.set(initialDeleteModalState())
+      try { await store.refreshPoll() } catch { /* ignore */ }
+      try {
+        const cm = ctx.get('contextMenus') as ContextMenusLike | undefined
+        cm?.notify?.(tFallback('deleteWorktreeSuccess'), true)
+      } catch { /* optional toast */ }
+      return
+    }
+    if (result.stage === 'worktree-deleted-archive-failed') {
+      const prefix = tFallback('worktreeDeletedArchiveFailedPrefix')
+      deleteStore.set({ ...latest, deleting: false, worktreeDeleted: true, error: `${prefix}${result.message}` })
+    } else {
+      deleteStore.set({ ...latest, deleting: false, error: result.message })
+    }
+  }
+
+  const DeleteWorktreeModalHost = createDeleteWorktreeModalHost({
+    store: deleteStore,
+    tFallback,
+    onClose: closeDeleteModal,
+    onConfirm: () => { void confirmDeleteModal() },
+  })
+
+  ctx.effect(() => {
+    const cm = ctx.get('contextMenus') as ContextMenusLike | undefined
+    if (!cm || typeof cm.register !== 'function') return () => undefined
+    const contribution = createSessionMenuContribution({
+      getSummary: (sessionId) => {
+        try { return ctx.sessions?.list?.getSnapshot().byId?.[sessionId] } catch { return undefined }
+      },
+      onOpen: (sessionId) => { void openDeleteModal(sessionId) },
+      tFallback,
+    })
+    const dispose = cm.register(contribution)
+    return () => {
+      try { if (typeof dispose === 'function') dispose() } catch { /* ignore */ }
+    }
+  }, 'worktree-mode: session delete-worktree menu item')
+
   const BranchNameModalHost = createBranchNameModalHost({
     store,
     rpc,
@@ -109,6 +197,7 @@ export function apply(ctx: ClientEffectContextLike): void {
     getSessionsById: () => {
       try { return ctx.sessions?.list?.getSnapshot().byId ?? {} } catch { return {} }
     },
+    DeleteModalHost: DeleteWorktreeModalHost,
   })
 
   const { WorktreeRowIcon, WorktreeRowHoverInfo } = createWorktreeIndicators({ tFallback })

@@ -27,6 +27,7 @@ export interface InboxLike {
 export interface SessionEventLike {
   type?: string
   ignorable?: boolean
+  data?: unknown
 }
 
 export interface SessionLike {
@@ -40,6 +41,9 @@ export interface AgentLike {
   id: string
   session: SessionLike
   inbox: InboxLike
+  status?: string
+  cancel?: (cause: unknown, options?: unknown) => void
+  whenIdle?: () => Promise<void>
   model?: { current?: () => { provider?: string; model?: string } | null }
   options?: { provider?: string; model?: string }
   ctx?: { effect?: (fn: () => unknown, label?: string) => unknown }
@@ -59,6 +63,13 @@ export interface WorktreesServiceLike {
     signal: AbortSignal,
     onPhase?: (phase: string) => void,
   ): Promise<WorktreeCreatedResult>
+  exit?(agent: unknown, signal?: AbortSignal): Promise<unknown>
+}
+
+export interface SessionQueryLike {
+  readSession(
+    sessionId: string,
+  ): Promise<{ session?: { cwd?: string }; events?: SessionEventLike[] }>
 }
 
 export interface WorkingDirectoryLike {

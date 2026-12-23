@@ -3,7 +3,9 @@ import { createPollStore } from '../src/client/api'
 import { DRAFT_BACKUP_PREFIX, createDraftRestorer, tryWriteDraftOnInput } from '../src/client/draft'
 import { STATE_KEY_PREFIX, collectSavedWorktreeStages, readLocalState, writeLocalState } from '../src/client/storage'
 import { en, zh } from '../src/client/i18n'
-import type { InputMachineLike, StorageLike } from '../src/client/types'
+import { createSessionMenuContribution, executeDeleteAndArchive } from '../src/client/delete-worktree'
+import { mergeStatusKeyOf, selectSessionWorktreeTarget } from '../src/shared/worktree-target'
+import type { InputMachineLike, SlotSessionSummary, StorageLike } from '../src/client/types'
 import type { PollResult, RpcResult } from '../src/shared/protocol'
 
 function createMemoryStorage(): StorageLike {
@@ -292,5 +294,89 @@ describe('local seat storage helpers', () => {
 
     storage.setItem(STATE_KEY_PREFIX + 'corrupt', '{not-json')
     expect(readLocalState(storage, 'corrupt').env).toBe('local')
+  })
+})
+
+describe('delete-worktree session menu and delete+archive flow', () => {
+  const tZh = (key: string, params?: Record<string, unknown>): string => {
+    let text = (zh as Record<string, string>)[key] ?? key
+    for (const [k, v] of Object.entries(params ?? {})) text = text.split(`{${k}}`).join(String(v))
+    return text
+  }
+
+  const worktreeSummary = {
+    id: 's-wt',
+    projectionValues: {
+      workingDirectory: 'C:/repo/.agents/worktrees/feat-a',
+      worktree: [{ worktree: { path: 'C:/repo/.agents/worktrees/feat-a', branch: 'feat-a', repositoryRoot: 'C:/repo', baseCommit: 'abc' } }],
+    },
+  }
+
+  it('menu contribution is synchronous and visible only when session workingDirectory is inside a worktree', () => {
+    const byId: Record<string, SlotSessionSummary | undefined> = {
+      's-wt': worktreeSummary,
+      's-local': { id: 's-local', projectionValues: { workingDirectory: 'C:/repo', worktree: [{ worktree: { path: 'C:/repo/.agents/worktrees/feat-a', branch: 'feat-a' } }] } },
+      's-none': { id: 's-none', projectionValues: { workingDirectory: 'C:/repo' } },
+    }
+    const contrib = createSessionMenuContribution({
+      getSummary: sid => byId[sid],
+      onOpen: () => undefined,
+      tFallback: tZh,
+    })
+    expect(contrib.target).toBe('session')
+    expect(contrib.id).toBe('worktree-mode.delete-worktree')
+
+    const actions = contrib.resolve({ sessionId: 's-wt', displayTitle: 'wt session' })
+    expect(Array.isArray(actions)).toBe(true)
+    expect(actions.length).toBe(1)
+    expect(actions[0]).toMatchObject({ id: 'delete-worktree', label: '删除工作树', danger: true, separatorBefore: true })
+    expect(contrib.resolve({ sessionId: 's-local' }).length).toBe(0)
+    expect(contrib.resolve({ sessionId: 's-none' }).length).toBe(0)
+    expect(selectSessionWorktreeTarget(worktreeSummary.projectionValues)?.branch).toBe('feat-a')
+  })
+
+  it('merge status key maps unmerged to exact status label 未合并到基线分支', () => {
+    expect(mergeStatusKeyOf('unmerged')).toBe('mergeStatusUnmerged')
+    expect(tZh(mergeStatusKeyOf('unmerged'))).toBe('未合并到基线分支')
+    expect(mergeStatusKeyOf('merged')).toBe('mergeStatusMerged')
+    expect(tZh(mergeStatusKeyOf('merged'))).toBe('已合并到基线分支')
+  })
+
+  it('executeDeleteAndArchive runs Host worktree deletion THEN archiveSession, and never archives when deletion fails', async () => {
+    const calls: string[] = []
+    const okRpc = async (ep: string) => {
+      calls.push(`rpc:${ep}`)
+      return { ok: true as const, value: { removed: true, branchKept: true } }
+    }
+    const archive = async (sid: string) => { calls.push(`archive:${sid}`) }
+
+    const done = await executeDeleteAndArchive({ sessionId: 's1', rpc: okRpc, archiveSession: archive })
+    expect(done.stage).toBe('done')
+    expect(calls).toEqual(['rpc:delete-worktree', 'archive:s1'])
+
+    calls.length = 0
+    const failRpc = async () => ({ ok: false as const, error: { code: 'worktree-mode/remove-failed', message: 'git failed', details: {} } })
+    const failed = await executeDeleteAndArchive({ sessionId: 's1', rpc: failRpc, archiveSession: archive })
+    expect(failed.stage).toBe('failed-before-delete')
+    expect(calls).toEqual([])
+  })
+
+  it('executeDeleteAndArchive reports partial archive failure and retry with skipWorktreeDelete only re-archives', async () => {
+    const calls: string[] = []
+    let archiveAttempts = 0
+    const rpc = async (ep: string) => { calls.push(`rpc:${ep}`); return { ok: true as const, value: { removed: true } } }
+    const archive = async () => {
+      archiveAttempts++
+      if (archiveAttempts === 1) throw new Error('archive controller busy')
+      calls.push('archive:ok')
+    }
+
+    const first = await executeDeleteAndArchive({ sessionId: 's2', rpc, archiveSession: archive })
+    expect(first.stage).toBe('worktree-deleted-archive-failed')
+    expect(calls).toEqual(['rpc:delete-worktree'])
+
+    const second = await executeDeleteAndArchive({ sessionId: 's2', rpc, archiveSession: archive, skipWorktreeDelete: true })
+    expect(second.stage).toBe('done')
+    expect(calls).toEqual(['rpc:delete-worktree', 'archive:ok'])
   })
 })

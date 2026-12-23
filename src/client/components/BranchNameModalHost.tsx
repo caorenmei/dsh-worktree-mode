@@ -13,10 +13,12 @@ export interface ModalHostDeps {
   tFallback: Translator
   restoreDraftToComposer: (sessionId: string, text: string) => Promise<boolean>
   getSessionsById: () => Record<string, SlotSessionSummary>
+  DeleteModalHost?: (props?: { t?: Translator }) => ReactElement | null
 }
 
 export function createBranchNameModalHost(deps: ModalHostDeps): (props: OverlayHostProps) => ReactElement {
   const { store, rpc, tFallback, restoreDraftToComposer } = deps
+  const DeleteModalHost = deps.DeleteModalHost
   const appliedDraftNonces = new Map<string, number>()
 
   return function BranchNameModalHost(props: OverlayHostProps): ReactElement {
@@ -49,7 +51,14 @@ export function createBranchNameModalHost(deps: ModalHostDeps): (props: OverlayH
     const visible = holds
     const chosen = (mainSessionId && visible.find(x => x.sessionId === mainSessionId)) || visible[0] || null
 
-    if (!chosen) return <style>{CSS_TEXT}</style>
+    if (!chosen) {
+      return (
+        <>
+          <style>{CSS_TEXT}</style>
+          {DeleteModalHost ? <DeleteModalHost t={props.t || tFallback} /> : null}
+        </>
+      )
+    }
 
     const t = props.t || tFallback
     const activeChosen = chosen
@@ -94,6 +103,7 @@ export function createBranchNameModalHost(deps: ModalHostDeps): (props: OverlayH
           onCancel={() => { void handleCancel() }}
           canceling={cancelingId === activeChosen.sessionId}
         />
+        {DeleteModalHost ? <DeleteModalHost t={t} /> : null}
       </>
     )
   }

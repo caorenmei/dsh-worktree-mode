@@ -135,4 +135,29 @@ export interface RowIndicatorProps {
   useSessions: UseSessionsHook
 }
 
+export interface MenuActionLike {
+  readonly id: string
+  readonly label: string
+  readonly danger?: boolean
+  readonly separatorBefore?: boolean
+  readonly disabled?: boolean
+  readonly failureLabel?: string
+  readonly run?: () => void | Promise<void>
+}
+
+export interface SessionMenuContributionLike {
+  readonly id: string
+  readonly target: 'session'
+  readonly order: number
+  resolve(
+    target: { sessionId: string; displayTitle?: string },
+    signal?: AbortSignal,
+  ): readonly MenuActionLike[] | Promise<readonly MenuActionLike[]>
+}
+
+export interface ContextMenusLike {
+  register(contribution: SessionMenuContributionLike): () => void
+  notify?(text: string, success?: boolean): void
+}
+
 export type { PollResult, RpcResult }

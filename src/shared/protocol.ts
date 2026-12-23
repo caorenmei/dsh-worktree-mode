@@ -1,4 +1,6 @@
 /** Wire types and DTOs shared by Host and Client (zero runtime imports). */
+import type { MergeState } from './worktree-target'
+export type { MergeState } from './worktree-target'
 
 export const RPC_CHANNEL = '/worktree-mode'
 
@@ -11,6 +13,8 @@ export const RPC_ENDPOINTS = [
   'choose',
   'regenerate',
   'cancel-send',
+  'inspect-worktree-delete',
+  'delete-worktree',
 ] as const
 
 export type RpcEndpoint = (typeof RPC_ENDPOINTS)[number]
@@ -112,6 +116,32 @@ export interface PollResult {
   holds: HoldPublicView[]
   restoreDrafts: Record<string, DraftRestoreEntry>
   stages: Record<string, StagedStageView>
+}
+
+export interface WorktreeDeleteInspect {
+  sessionId: string
+  branch: string
+  worktreePath: string
+  repositoryRoot: string
+  baselineBranch: string
+  mergeState: MergeState
+  unmergedCount: number
+  dirtyCount: number
+  branchExists: boolean
+  worktreeRegistered: boolean
+  worktreeExists: boolean
+  locked: boolean
+  running: boolean
+  liveInWorktree: boolean
+}
+
+export interface WorktreeDeleteResult {
+  removed: boolean
+  worktreePath: string
+  branch: string
+  branchKept: boolean
+  mergeState: MergeState
+  baselineBranch: string
 }
 
 export interface CancelSendOkValue {

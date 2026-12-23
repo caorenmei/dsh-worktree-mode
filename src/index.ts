@@ -14,6 +14,7 @@ import { createCandidateGenerator } from './host/candidates'
 import { createRepoInspector } from './host/git'
 import { createHoldController } from './host/hold'
 import { createRpcHandler } from './host/rpc'
+import { createWorktreeDeleteController, worktreePathKey, type BaseRecord } from './host/worktree-delete'
 import { RPC_CHANNEL } from './shared/protocol'
 import type { ConnectionRpcLike, HostContextLike, WorkingDirectoryLike, WorktreesServiceLike } from './host/types'
 
@@ -34,13 +35,22 @@ export function apply(ctx: HostContextLike, rawConfig: ConfigOptions = {}): void
     lifetimeSignal: lifetime.signal,
   })
   const generateCandidates = createCandidateGenerator(ctx, cfg)
-  const hold = createHoldController({    ctx,
+  const baseByWorktreePath = new Map<string, BaseRecord>()
+  const hold = createHoldController({
+    ctx,
     cfg,
     lifetime,
     createWorktreeAtomic,
     generateCandidates,
     listExistingLocalBranchNames,
+    onCommitted: (info) => {
+      baseByWorktreePath.set(worktreePathKey(info.worktreePath), {
+        from: info.from,
+        baseLabel: info.baseLabel,
+      })
+    },
   })
+  const worktreeDelete = createWorktreeDeleteController({ ctx, hold, baseByWorktreePath })
 
   ctx.effect(() => () => {
     lifetime.abort(new Error('worktree-mode disposed'))
@@ -50,7 +60,7 @@ export function apply(ctx: HostContextLike, rawConfig: ConfigOptions = {}): void
 
   hold.attach()
 
-  const rpcHandler = createRpcHandler({ cfg, inspectRepo, hold })
+  const rpcHandler = createRpcHandler({ cfg, inspectRepo, hold, worktreeDelete })
 
   ctx.effect(() => {
     const connection = (ctx.connection ?? ctx.get('connection')) as ConnectionRpcLike | undefined

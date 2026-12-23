@@ -80,6 +80,7 @@ export interface HoldControllerDeps {
   }) => Promise<AtomicResult>
   generateCandidates: (agent: AgentLike, text: string, existingNames: Set<string>, signal: AbortSignal) => Promise<string[]>
   listExistingLocalBranchNames: (cwd: string | undefined, signal?: AbortSignal) => Promise<Set<string>>
+  onCommitted?: (info: { sessionId: string; worktreePath: string; from: string | null; baseLabel: string }) => void
 }
 
 export function createHoldController(deps: HoldControllerDeps) {
@@ -301,6 +302,14 @@ export function createHoldController(deps: HoldControllerDeps) {
             holds.delete(hold.sessionId)
             stageBySession.delete(hold.sessionId)
             statusBySession.set(hold.sessionId, { phase: 'ready', branch: res.worktree.branch, path: res.worktree.path })
+            try {
+              deps.onCommitted?.({
+                sessionId: hold.sessionId,
+                worktreePath: res.worktree.path,
+                from: hold.from,
+                baseLabel: hold.baseLabel,
+              })
+            } catch { /* callback must never break commit */ }
             ctx.logger?.info?.(`worktree-mode: atomic worktree ready for ${hold.sessionId} on ${res.worktree.branch}`)
             return
           }

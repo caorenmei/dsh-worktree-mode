@@ -69,6 +69,7 @@ export interface TestAgent extends AgentLike {
   session: TestSession
   maintAbort: AbortController | null
   phase: 'idle' | 'maintenance' | 'running'
+  status: 'idle' | 'running'
   wakeRequested: boolean
   turnStarts: number
   claimed: MessageLike[]
@@ -100,7 +101,9 @@ export interface Harness {
     activeCreates: number
     maxConcurrentCreates: number
     poolDir: string
+    archivedSessionIds: string[]
   }
+  archivedSessionIds: Set<string>
   createAgent: (id: string, preset?: string) => TestAgent
   sendUserText: (agent: TestAgent, text: string) => MessageLike
   poll: () => Promise<{
@@ -137,6 +140,8 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
   const listeners = new Map<string, Array<(...args: unknown[]) => unknown>>()
   const effectCleanups: Array<() => unknown | Promise<unknown>> = []
   const agents = new Map<string, TestAgent>()
+  const sessionById = new Map<string, TestSession>()
+  const archivedSessionIds = new Set<string>()
   const rpcHandlers: Array<(endpoint: string, payload: unknown, signal: AbortSignal) => Promise<unknown>> = []
 
   const state: Harness['state'] = {
@@ -148,6 +153,7 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
     activeCreates: 0,
     maxConcurrentCreates: 0,
     poolDir,
+    archivedSessionIds: [],
   }
 
   const emit = (event: string, payload: unknown): void => {
@@ -185,7 +191,8 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
       try {
         const topRes = await runGitSignal(['rev-parse', '--show-toplevel'], agent.session.cwdLive, signal)
         if (topRes.code !== 0) throw new Error('not a git repo')
-        const top = topRes.out.split(/\r?\n/)[0] ?? topRes.out
+        const topLine = topRes.out.split(/\r?\n/)[0] ?? topRes.out
+        const top = path.resolve(topLine)
         const target = path.resolve(top, poolDir, req.name)
         onPhase?.('prepare')
         signal?.throwIfAborted()
@@ -209,7 +216,11 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
           throw Object.assign(new Error('simulated failure after branch/checkout allocation'), { code: 'WORKTREE_COMMAND_FAILED' })
         }
         await workingDirectory.set(agent, target, signal)
-        agent.session.events.push({ type: 'plugin:worktree/created', ignorable: true, data: { path: target, branch: req.name } })
+        agent.session.events.push({
+          type: 'plugin:worktree/created',
+          ignorable: true,
+          data: { path: target, branch: req.name, baseCommit: shaRes.out, repositoryRoot: top },
+        })
         if (state.fault === 'fail-after-cwd') {
           throw Object.assign(new Error('simulated failure after workingDirectory.set'), { code: 'WORKTREE_COMMAND_FAILED' })
         }
@@ -217,6 +228,23 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
       } finally {
         state.activeCreates--
       }
+    },
+    async exit(agentUnknown) {
+      const agent = agentUnknown as TestAgent
+      const cur = agent.session.cwdLive
+      const events = agent.session.events
+      let found: { path: string; branch?: string; repositoryRoot?: string } | null = null
+      for (const e of events) {
+        if (e.type !== 'plugin:worktree/created' || !e.data) continue
+        const d = e.data as { path?: string; branch?: string; repositoryRoot?: string }
+        if (d.path && (cur.replace(/\\/g, '/').startsWith(d.path.replace(/\\/g, '/') + '/') || cur === d.path)) {
+          if (!found || d.path.length >= found.path.length) found = { path: d.path, branch: d.branch, repositoryRoot: d.repositoryRoot }
+        }
+      }
+      if (!found) throw new Error('WORKTREE_NOT_ENTERED')
+      const root = found.repositoryRoot || repoDir
+      await workingDirectory.set(agent, root, undefined)
+      return { path: found.path, branch: found.branch ?? '' }
     },
   }
 
@@ -244,6 +272,19 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
     agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
     agentPresets: { presetForSession: (s: unknown) => ((s as TestSession).header?.agentPreset ?? 'standard') },
     agents: { get: (id: string) => agents.get(id) },
+    sessionQuery: {
+      async readSession(id: string) {
+        const s = sessionById.get(id)
+        if (!s) throw new Error('session not found: ' + id)
+        return { session: { cwd: s.header?.cwd }, events: s.events.slice() }
+      },
+    },
+    uiWorkspaceArchiveBridge: {
+      archiveSession(id: string) {
+        archivedSessionIds.add(id)
+        state.archivedSessionIds.push(id)
+      },
+    },
   }
 
   const ctx: HostContextLike = {
@@ -286,6 +327,7 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
       events: [],
       snapshotEvents() { return this.events.slice() },
     }
+    sessionById.set(id, session)
     let msgCounter = 0
     function makeUserMessage(text: string): MessageLike {
       return {
@@ -355,6 +397,7 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
       model: { current: () => ({ provider: 'test-provider', model: 'test-model' }) },
       maintAbort: null,
       phase: 'idle',
+      status: 'idle',
       wakeRequested: false,
       turnStarts: 0,
       claimed: [],
@@ -388,7 +431,15 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
         },
       },
       fireExternalStop() {
+        agent.status = 'idle'
         agent.maintAbort?.abort(new DOMException('Stopped by user', 'AbortError'))
+      },
+      cancel() {
+        agent.status = 'idle'
+        agent.maintAbort?.abort(new DOMException('Cancelled', 'AbortError'))
+      },
+      async whenIdle() {
+        // Resolves immediately once current mock phase finishes; tests override for deterministic checks.
       },
       disposeScope() {
         for (const d of agent.scopeDisposers.splice(0).reverse()) {
@@ -480,6 +531,7 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
       return dispatch(0)
     },
     state,
+    archivedSessionIds,
     createAgent,
     sendUserText: (agent, text) => agent.enqueueUserMessage(text, true, true),
     poll: async () => rpcCall('poll') as Promise<ReturnType<Harness['poll']> extends Promise<infer T> ? T : never>,

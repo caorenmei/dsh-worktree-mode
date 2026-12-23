@@ -2,6 +2,7 @@ import type { ResolvedConfig } from '../config'
 import { RPC_CHANNEL, type RpcFailure, type RpcResult, type RpcSuccess } from '../shared/protocol'
 import type { InspectResult } from '../shared/protocol'
 import type { HoldController } from './hold'
+import type { createWorktreeDeleteController } from './worktree-delete'
 import { errorMessageOf, isRecord } from './types'
 
 export function ok<T>(value: T): RpcSuccess<T> {
@@ -16,6 +17,7 @@ export interface RpcDeps {
   cfg: ResolvedConfig
   inspectRepo: (cwd: unknown, options?: { refresh?: boolean }) => Promise<InspectResult>
   hold: HoldController
+  worktreeDelete?: ReturnType<typeof createWorktreeDeleteController>
 }
 
 export function createRpcHandler(deps: RpcDeps): (endpoint: string, payload: unknown, signal: AbortSignal) => Promise<RpcResult> {
@@ -100,6 +102,22 @@ export function createRpcHandler(deps: RpcDeps): (endpoint: string, payload: unk
         case 'cancel-send': {
           const sid = typeof body.sessionId === 'string' ? body.sessionId : ''
           return hold.cancelSendRpc(sid, body.fallbackText)
+        }
+        case 'inspect-worktree-delete': {
+          const sid = typeof body.sessionId === 'string' ? body.sessionId : ''
+          if (!sid || sid.length > 200 || !deps.worktreeDelete) {
+            return fail('worktree-mode/invalid-session', '缺少有效的 sessionId')
+          }
+          const res = await deps.worktreeDelete.inspect(sid)
+          return res.ok ? ok(res.value) : fail(res.code, res.message)
+        }
+        case 'delete-worktree': {
+          const sid = typeof body.sessionId === 'string' ? body.sessionId : ''
+          if (!sid || sid.length > 200 || !deps.worktreeDelete) {
+            return fail('worktree-mode/invalid-session', '缺少有效的 sessionId')
+          }
+          const res = await deps.worktreeDelete.deleteWorktree(sid)
+          return res.ok ? ok(res.value) : fail(res.code, res.message)
         }
         default:
           return fail('worktree-mode/unknown-endpoint', `未知的 RPC 端点：${String(endpoint)}`)
