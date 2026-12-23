@@ -833,6 +833,18 @@ export function apply(ctx, rawConfig = {}) {
         }
         holds.set(sessionId, hold)
 
+        // Auto-cancel hold if the Agent scope is disposed (e.g. session archived/released while modal open).
+        try {
+          if (agent.ctx && typeof agent.ctx.effect === 'function') {
+            agent.ctx.effect(() => () => {
+              if (!hold.finished && !hold.succeeded) {
+                pushHoldAction(hold, { type: 'abort' })
+                try { hold.createAbort.abort(new Error('agent disposed')) } catch {}
+              }
+            }, 'worktree-mode: auto-cancel hold on agent disposal')
+          }
+        } catch {}
+
         let task
         try {
           task = agent.runMaintenance((maintSignal) => runHoldLifecycle(agent, hold, maintSignal))

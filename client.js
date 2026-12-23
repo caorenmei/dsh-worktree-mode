@@ -678,8 +678,8 @@ window.__ModuleLoader__.load({
           return;
         }
         const candSeq = hold.candSeq || 0;
-        if (candSeq !== seenCandSeq.current) {
-          seenCandSeq.current = candSeq;
+        if (candSeq !== seenCandSeqRef.current) {
+          seenCandSeqRef.current = candSeq;
           if (hold.phase === 'choosing-name' && hold.candidates.length > 0 && !manualEditedRef.current) {
             setInputValue(hold.candidates[0]);
           }
@@ -854,7 +854,10 @@ window.__ModuleLoader__.load({
       };
       function getSnapshot() { return store.snapshot; }
       async function refreshPoll() {
-        if (store.inflight) return store.inflight;
+        if (store.inflight) {
+          store.repoll = true;
+          return store.inflight;
+        }
         const run = (async () => {
           try {
             const res = await rpc('poll', {});
@@ -866,7 +869,13 @@ window.__ModuleLoader__.load({
             // keep last snapshot on transient transport failure
           }
         })();
-        store.inflight = run.finally(() => { store.inflight = null; });
+        store.inflight = run.finally(() => {
+          store.inflight = null;
+          if (store.repoll) {
+            store.repoll = false;
+            void refreshPoll();
+          }
+        });
         return store.inflight;
       }
       function subscribe(fn) {
@@ -888,13 +897,40 @@ window.__ModuleLoader__.load({
       }
       store.getSnapshot = getSnapshot;
       store.subscribe = subscribe;
-      ctx.effect(() => () => {
-        if (store.timer) {
-          clearInterval(store.timer);
-          store.timer = null;
-        }
-        store.listeners.clear();
-      }, 'worktree-mode: poll timer');
+      ctx.effect(() => {
+        let disposed = false;
+        let lastKickAt = 0;
+        const kickRefresh = () => {
+          if (disposed) return;
+          const now = Date.now();
+          if (now - lastKickAt < 120) return;
+          lastKickAt = now;
+          // Microtask-driven: works even when background tabs throttle setTimeout/setInterval.
+          queueMicrotask(() => {
+            if (!disposed) void refreshPoll();
+          });
+        };
+        const unsubList = ctx.sessions && ctx.sessions.list && typeof ctx.sessions.list.subscribe === 'function'
+          ? ctx.sessions.list.subscribe(kickRefresh)
+          : null;
+        const onVis = () => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            lastKickAt = Date.now();
+            void refreshPoll();
+          }
+        };
+        if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', onVis);
+        return () => {
+          disposed = true;
+          if (store.timer) {
+            clearInterval(store.timer);
+            store.timer = null;
+          }
+          if (typeof unsubList === 'function') { try { unsubList(); } catch (_e) {} }
+          if (typeof document !== 'undefined' && document.removeEventListener) document.removeEventListener('visibilitychange', onVis);
+          store.listeners.clear();
+        };
+      }, 'worktree-mode: poll timer and push triggers');
 
       // Translation helper augmented with RPC for the modal component.
       const makeT = () => {
@@ -1065,7 +1101,11 @@ window.__ModuleLoader__.load({
         const summaryBlank = props.useSessions(s => {
           if (!sessionId) return null;
           const row = s.byId[sessionId];
-          return row ? Boolean(row.blank) : null;
+          if (!row) return null;
+          // Prefer turn/start-derived sessionListMetadata.blank over optimistic list-row blank (which stays false after a cancelled first send).
+          const metaBlank = row.projectionValues && row.projectionValues.sessionListMetadata && row.projectionValues.sessionListMetadata.blank;
+          if (typeof metaBlank === 'boolean') return metaBlank;
+          return Boolean(row.blank);
         });
         const fallbackCwd = props.useSessions(s => (sessionId && s.byId[sessionId] && typeof s.byId[sessionId].cwd === 'string') ? s.byId[sessionId].cwd : null);
         const cwd = liveCwdProj || fallbackCwd || null;
@@ -1493,7 +1533,7 @@ window.__ModuleLoader__.load({
         const mainSessionId = (() => {
           try {
             const byId = ctx.sessions.list.getSnapshot().byId || {};
-            const main = Object.values(byId).find(s => s.blank && (s.retainedBy && s.retainedBy.mainView || 0) > 0);
+            const main = Object.values(byId).find(s => (s.retainedBy && s.retainedBy.mainView || 0) > 0);
             return main ? main.id : null;
           } catch (_e) { return null; }
         })();
