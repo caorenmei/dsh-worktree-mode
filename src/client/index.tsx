@@ -6,7 +6,6 @@ import { dictionaries } from './i18n'
 import { collectSavedWorktreeStages } from './storage'
 import { createBranchNameModalHost } from './components/BranchNameModalHost'
 import { createStandardWorktreeSeat } from './components/StandardWorktreeSeat'
-import { createWorktreeStagedBar } from './components/WorktreeStagedBar'
 import { createWorktreeIndicators } from './components/WorktreeRowIndicators'
 import type { ClientEffectContextLike } from './types'
 
@@ -112,12 +111,6 @@ export function apply(ctx: ClientEffectContextLike): void {
     },
   })
 
-  const WorktreeStagedBar = createWorktreeStagedBar({
-    store,
-    tFallback,
-    onSwitchLocal: sessionId => rpc('stage', { sessionId, env: 'local', from: null, label: '' }),
-  })
-
   const { WorktreeRowIcon, WorktreeRowHoverInfo } = createWorktreeIndicators({ tFallback })
 
   ctx.slots.inject('conversation.hero.agentPreset', () => ctx.slots.register({
@@ -132,13 +125,6 @@ export function apply(ctx: ClientEffectContextLike): void {
     order: 50,
     locale: 'worktreeMode',
   }, BranchNameModalHost))
-
-  ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-    name: 'conversation.input.dock',
-    id: 'worktree-mode.staged-bar',
-    order: 5,
-    locale: 'worktreeMode',
-  }, WorktreeStagedBar))
 
   ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
     name: 'sidebar.session.row.trailing',

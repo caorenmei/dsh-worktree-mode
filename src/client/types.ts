@@ -129,11 +129,6 @@ export interface OverlayHostProps {
   t?: Translator
 }
 
-export interface DockBarProps {
-  sessionId?: string
-  t?: Translator
-}
-
 export interface RowIndicatorProps {
   sessionId?: string
   t?: Translator

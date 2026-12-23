@@ -18,7 +18,6 @@ export const zh = {
   remoteDefaultTag: '默认',
   branchSearchPlaceholder: '搜索分支…',
   branchEmpty: '没有匹配的分支',
-  baseInLocalTip: '预选工作树基准分支（仅当选「工作树」时使用，不会改变当前目录分支）',
   baseTip: '选择新工作树的基准分支（默认当前 HEAD）',
   baseFooterNote: '新分支名将在发送首条消息时弹窗确认',
   noBaseBranches: '暂无分支数据',
@@ -40,15 +39,12 @@ export const zh = {
   stagePrepare: '正在准备基准与目录…',
   stageFetch: '正在获取远程基准分支…',
   stageCheckout: '正在创建工作树并切换会话工作目录…',
-  enterHint: '确认后才会创建并开始；取消会把首条消息退回输入框草稿（如需改在原目录执行，可点输入框上方的「切回本地」）。',
+  enterHint: '确认后才会创建并开始；取消会把首条消息退回输入框草稿，并保留工作树布防（再次发送仍会弹出此确认框）。',
   closeAria: '取消并关闭',
   submitFailedFallback: '提交失败，请重试',
   iconAria: '工作树会话',
   iconTipPrefix: '工作树分支',
   hoverWorktreePrefix: '工作树：',
-  switchToLocalBtn: '切回本地',
-  switchingText: '切换中…',
-  stagedBarTip: '当前已暂存为工作树执行；若首消息被取消，可点右侧按钮切回本地目录执行。',
 }
 
 export type UiLocaleKey = keyof typeof zh
@@ -73,7 +69,6 @@ export const en: Record<UiLocaleKey, string> = {
   remoteDefaultTag: 'default',
   branchSearchPlaceholder: 'Search branches…',
   branchEmpty: 'No matching branches',
-  baseInLocalTip: 'Pre-select the worktree base branch (used only in Worktree mode; never switches the local checkout)',
   baseTip: 'Choose the base branch for the new worktree (defaults to current HEAD)',
   baseFooterNote: 'New branch name is confirmed in a dialog on the first message',
   noBaseBranches: 'No branches found',
@@ -95,15 +90,12 @@ export const en: Record<UiLocaleKey, string> = {
   stagePrepare: 'Preparing base revision and directory…',
   stageFetch: 'Fetching remote base branch…',
   stageCheckout: 'Checking out worktree and switching session working directory…',
-  enterHint: 'Creation runs only after confirmation; Cancel returns your first message to the draft (use the Switch to local button above the composer to run locally).',
+  enterHint: 'Creation runs only after confirmation; Cancel returns your first message to the draft and keeps Worktree staged (sending again opens this dialog).',
   closeAria: 'Cancel and close',
   submitFailedFallback: 'Submission failed, please retry',
   iconAria: 'Worktree session',
   iconTipPrefix: 'Worktree branch',
   hoverWorktreePrefix: 'Worktree: ',
-  switchToLocalBtn: 'Switch to local',
-  switchingText: 'Switching…',
-  stagedBarTip: 'Staged for worktree execution. After cancelling the first message, use this button to switch back to local.',
 }
 
 export const dictionaries = { zh, en }

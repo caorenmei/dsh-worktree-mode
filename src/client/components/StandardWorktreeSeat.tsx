@@ -340,7 +340,7 @@ export function createStandardWorktreeSeat(deps: SeatDeps): (props: HeroSeatProp
         </Dropdown>,
       )
 
-      if (gitInfo) {
+      if (gitInfo && gitInfo.isGit && env === 'worktree') {
         const displayBaseLabel = baseFrom
           ? (baseLabel || baseFrom.replace(/^refs\/(heads|remotes)\//, ''))
           : (gitInfo.headLabel || 'HEAD')
@@ -433,7 +433,7 @@ export function createStandardWorktreeSeat(deps: SeatDeps): (props: HeroSeatProp
           <Dropdown
             key="branch"
             label={t('baseTriggerPrefix') + displayBaseLabel}
-            title={env === 'local' ? t('baseInLocalTip') : t('baseTip')}
+            title={t('baseTip')}
             open={branchMenuOpen}
             onToggle={() => {
               setBranchQuery('')

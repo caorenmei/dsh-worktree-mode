@@ -31,7 +31,7 @@ mustExist('lib/client.js')
 const pkg = JSON.parse(read('package.json'))
 assert(pkg.private !== true, 'package.json is publishable (no private: true)')
 assert(pkg.name === '@caorenmei/dsh-worktree-mode', `package name preserved (${pkg.name})`)
-assert(pkg.version === '0.2.0', `package version is 0.2.0 (${pkg.version})`)
+assert(pkg.version === '0.3.0', `package version is 0.3.0 (${pkg.version})`)
 assert(pkg.exports?.['.']?.default === pkg.main, 'exports["."].default matches main')
 assert(pkg.exports?.['.']?.types === pkg.types, 'exports["."].types matches types')
 assert(pkg.exports?.['./client'] === './lib/client.js', 'exports["./client"] points to lib/client.js')
@@ -59,6 +59,7 @@ for (const spec of requireSet) {
   assert(allowedClientRequire.has(spec), `client external is baseline module-table entry: ${spec}`)
 }
 assert(!clientCode.includes('node:'), 'client bundle has no node: imports')
+assert(!clientCode.includes('data-wtm-switch-local') && !clientCode.includes('wtm-staged-bar'), 'client bundle no longer renders the bottom switch-to-local bar')
 
 const hostCode = read('lib/index.js')
 const importSpecifiers = [...hostCode.matchAll(/(?:from\s+|import\s*\()\s*["']([^"']+)["']/gu)].map(m => m[1])

@@ -21,6 +21,7 @@ export interface InboxLike {
   nextStep: MessageLike[]
   nextTurn: MessageLike[]
   remove(id: string): unknown
+  splice(target: 'next-turn' | 'next-step', start: number, deleteCount: number, inserted: MessageLike[]): MessageLike[]
 }
 
 export interface SessionEventLike {

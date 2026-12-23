@@ -86,7 +86,7 @@ describe('Host apply + hold lifecycle integration', () => {
     expect(p.holds.find(x => x.sessionId === 's-chat')).toBeUndefined()
   })
 
-  it('cancel restores text via RPC without starting a turn, keeps other queued messages and staged env until switch-to-local', async () => {
+  it('cancel restores text via RPC without starting a turn, keeps other queued messages and staged env', async () => {
     const h = await boot()
     const a = h.createAgent('s-cancel')
     await h.stage('s-cancel', 'worktree', 'refs/heads/develop', 'develop')
@@ -115,12 +115,12 @@ describe('Host apply + hold lifecycle integration', () => {
     if (secondClaimed) expect(a.turnStarts).toBe(1)
     else expect(a.turnStarts).toBe(0)
 
-    // Staging remains worktree until explicit switch-to-local (banner button).
+    // Staging remains worktree after cancel.
     const p = await h.poll()
     expect(p.stages['s-cancel']?.env).toBe('worktree')
   })
 
-  it('when cancel started no turn, status-bar switch-to-local clears stage and next send runs locally', async () => {
+  it('staging RPC stage env local clears stage and next send runs locally', async () => {
     const h = await boot()
     const a = h.createAgent('s-switch-local')
     await h.stage('s-switch-local', 'worktree', 'refs/heads/develop', 'develop')
@@ -297,13 +297,14 @@ describe('Host apply + hold lifecycle integration', () => {
     expect(unknown.text).toBe('fallback text')
   })
 
-  it('pre-step fallback creates worktree non-interactively for turn 1 step 1 and rejects later steps while staged', async () => {
+  it('pre-step guard NEVER silently creates worktree: rejects unconfirmed first step and restores draft via poll', async () => {
     const h = await boot()
     const a = h.createAgent('s-pre-step')
     await h.stage('s-pre-step', 'worktree', null, 'main')
     // Message inserted without inbox notification (simulates lost hold / restart window).
     a.enqueueUserMessage('recovered after restart task', false, false)
 
+    const llmBefore = h.state.llmCallCount
     const decision = await h.runPreStep({
       agent: a,
       messages: a.inbox.nextTurn,
@@ -311,12 +312,15 @@ describe('Host apply + hold lifecycle integration', () => {
       step: 1,
       signal: new AbortController().signal,
     })
-    expect(decision.kind).toBe('enter')
-    expect(a.session.cwdLive).not.toBe(h.repoDir)
-    expect(a.session.cwdLive).toContain('.agents')
-    // stage cleared after fallback creation
+    expect(decision.kind).toBe('reject')
+    expect(a.session.cwdLive).toBe(h.repoDir)
+    expect(a.turnStarts).toBe(0)
+    expect(h.state.llmCallCount).toBe(llmBefore)
+    const wtCount = (await git(h.repoDir, ['worktree', 'list', '--porcelain'])).out.split(/\r?\n/).filter(l => l.startsWith('worktree ')).length
+    expect(wtCount).toBe(1)
     const p = await h.poll()
-    expect(p.stages['s-pre-step']).toBeUndefined()
+    expect(p.restoreDrafts['s-pre-step']?.text).toBe('recovered after restart task')
+    expect(p.stages['s-pre-step']?.env).toBe('worktree')
 
     // Second staged session at turn > 1 without prior conversation must be rejected rather than run locally.
     const b: TestAgent = h.createAgent('s-pre-step-late')
@@ -331,5 +335,136 @@ describe('Host apply + hold lifecycle integration', () => {
       signal: new AbortController().signal,
     })
     expect(reject.kind).toBe('reject')
+  })
+
+  // Mirrors @deepseek-ai/dsh-plan-mode /plan handler (src/index.ts:290-305 + set():497-501):
+  // this.set(agent, true) appends plan/mode and agent.inject(narration) into next-step, then agent.steer(message).
+  function simulatePlanSlash(a: TestAgent, promptText: string): void {
+    a.session.events.push({ type: 'plan/mode', data: { active: true } })
+    a.injectNotice('The user switched this session to plan mode.', 'plan-mode')
+    a.steer(promptText)
+  }
+
+  it('intercepts /plan <prompt> steered into next-step BEFORE wakeDriver with zero turn/start, then confirms into worktree with plan context', async () => {
+    const h = await boot()
+    const a = h.createAgent('s-plan-steer')
+    await h.stage('s-plan-steer', 'worktree', 'refs/heads/develop', 'develop')
+
+    simulatePlanSlash(a, '探索日志库模块结构')
+
+    const hold = await waitHold(h, 's-plan-steer', x => x?.phase === 'choosing-name')
+    expect(hold.text).toBe('探索日志库模块结构')
+    expect((hold.candidates as string[]).length).toBe(4)
+    expect(a.turnStarts).toBe(0)
+    expect(a.session.events.some(e => e.type === 'turn/start')).toBe(false)
+    // Steered message is held out of live inbox while modal open, so nothing can claim it.
+    expect(a.inbox.nextStep.some(m => JSON.stringify(m.content).includes('探索日志库模块结构'))).toBe(false)
+    expect(a.inbox.nextTurn.length).toBe(0)
+
+    const branch = (hold.candidates as string[])[0] as string
+    await h.rpcCall('choose', { sessionId: 's-plan-steer', branch })
+    await waitNoHold(h, 's-plan-steer')
+    await sleep(80)
+
+    expect(a.turnStarts).toBe(1)
+    expect(a.session.cwdLive).toContain(branch)
+    expect(fs.existsSync(`${a.session.cwdLive}/dev.txt`)).toBe(true)
+    const wtIdx = a.session.events.findIndex(e => e.type === 'plugin:worktree/created')
+    const turnIdx = a.session.events.findIndex(e => e.type === 'turn/start')
+    expect(wtIdx).toBeGreaterThanOrEqual(0)
+    expect(turnIdx).toBeGreaterThan(wtIdx)
+
+    const claimedTexts = a.claimed.map(m => (m.content ?? []).map(c => String(c.text ?? '')).join('')).join('\n')
+    expect(claimedTexts).toContain('探索日志库模块结构')
+    expect(claimedTexts).toContain('The user switched this session to plan mode.')
+
+    const p = await h.poll()
+    expect(p.stages['s-plan-steer']).toBeUndefined()
+  })
+
+  it('cancel on /plan <prompt> restores prompt text only, keeps worktree staging, and never starts a turn or leaves lone plan notices', async () => {
+    const h = await boot()
+    const a = h.createAgent('s-plan-cancel')
+    await h.stage('s-plan-cancel', 'worktree', 'refs/heads/develop', 'develop')
+
+    simulatePlanSlash(a, '探索日志库模块结构')
+    await waitHold(h, 's-plan-cancel', x => x?.phase === 'choosing-name')
+    expect(a.turnStarts).toBe(0)
+
+    const res = await h.rpcCall('cancel-send', { sessionId: 's-plan-cancel' })
+    expect(res.text).toBe('探索日志库模块结构')
+    await waitNoHold(h, 's-plan-cancel')
+    await sleep(80)
+
+    expect(a.turnStarts).toBe(0)
+    expect(a.session.events.some(e => e.type === 'turn/start')).toBe(false)
+    expect(a.claimed.length).toBe(0)
+    expect(a.inbox.nextStep.length + a.inbox.nextTurn.length).toBe(0)
+    expect(a.session.cwdLive).toBe(h.repoDir)
+
+    const branches = (await git(h.repoDir, ['branch', '--format=%(refname:short)'])).out.split(/\r?\n/).filter(Boolean).sort()
+    expect(branches).toEqual(['develop', 'main'])
+    const wtCount = (await git(h.repoDir, ['worktree', 'list', '--porcelain'])).out.split(/\r?\n/).filter(l => l.startsWith('worktree ')).length
+    expect(wtCount).toBe(1)
+
+    // User-selected behavior: after Cancel keep worktree staging so re-send re-opens the branch modal.
+    const p = await h.poll()
+    expect(p.stages['s-plan-cancel']?.env).toBe('worktree')
+  })
+
+  it('handles plan-mode notice already in nextStep with normal composer first send into nextTurn on both confirm and cancel', async () => {
+    const h = await boot()
+    const a = h.createAgent('s-plan-toggle-confirm')
+    await h.stage('s-plan-toggle-confirm', 'worktree')
+    a.injectNotice('The user switched this session to plan mode.', 'plan-mode')
+    h.sendUserText(a, 'first prompt after toggling plan mode')
+    const ha = await waitHold(h, 's-plan-toggle-confirm', x => x?.phase === 'choosing-name')
+    expect(a.turnStarts).toBe(0)
+    await h.rpcCall('choose', { sessionId: 's-plan-toggle-confirm', branch: (ha.candidates as string[])[1] as string })
+    await waitNoHold(h, 's-plan-toggle-confirm')
+    await sleep(80)
+    expect(a.turnStarts).toBe(1)
+    expect(a.session.cwdLive).not.toBe(h.repoDir)
+    const claimedA = a.claimed.map(m => (m.content ?? []).map(c => String(c.text ?? '')).join('')).join('\n')
+    expect(claimedA).toContain('first prompt after toggling plan mode')
+    expect(claimedA).toContain('The user switched this session to plan mode.')
+
+    const b = h.createAgent('s-plan-toggle-cancel')
+    await h.stage('s-plan-toggle-cancel', 'worktree')
+    b.injectNotice('The user switched this session to plan mode.', 'plan-mode')
+    h.sendUserText(b, 'cancel prompt in plan mode')
+    await waitHold(h, 's-plan-toggle-cancel', x => x?.phase === 'choosing-name')
+    const resB = await h.rpcCall('cancel-send', { sessionId: 's-plan-toggle-cancel' })
+    expect(resB.text).toBe('cancel prompt in plan mode')
+    await waitNoHold(h, 's-plan-toggle-cancel')
+    await sleep(80)
+    expect(b.turnStarts).toBe(0)
+    expect(b.inbox.nextStep.length + b.inbox.nextTurn.length).toBe(0)
+    const pb = await h.poll()
+    expect(pb.stages['s-plan-toggle-cancel']?.env).toBe('worktree')
+  })
+
+  it('restores steered message back into inbox in place if maintenance cannot be claimed', async () => {
+    const h = await boot()
+    const a = h.createAgent('s-steer-restore')
+    await h.stage('s-steer-restore', 'worktree')
+    const origMaint = a.runMaintenance.bind(a)
+    let threwOnce = false
+    a.runMaintenance = ((task: (signal: AbortSignal) => Promise<unknown>) => {
+      if (!threwOnce) {
+        threwOnce = true
+        throw new Error('simulated maintenance contention')
+      }
+      return origMaint(task)
+    }) as TestAgent['runMaintenance']
+
+    a.send('steered prompt that must not be lost', 'next-step', false)
+    await sleep(50)
+
+    const inNextStep = a.inbox.nextStep.filter(m => (m.content ?? []).some(c => c.text === 'steered prompt that must not be lost'))
+    expect(inNextStep.length).toBe(1)
+    const p = await h.poll()
+    expect(p.holds.find(x => x.sessionId === 's-steer-restore')).toBeUndefined()
+    expect(a.turnStarts).toBe(0)
   })
 })

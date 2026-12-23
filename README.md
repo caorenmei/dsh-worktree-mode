@@ -12,21 +12,25 @@ Built in strict TypeScript (separate Host and browser tsconfig programs), shippi
 ## Features
 
 - **No new Agent mode/preset**: the mode dropdown remains the stock preset list (Standard, Chat, etc.); the preset count and entries are unchanged.
-- **Two dropdowns beside the mode chip** (only in **Standard mode** on a **blank new session**):
+- **Working-location and base-branch dropdowns beside the mode chip** (only in **Standard mode** on a **blank new session**):
   1. **`本地 / 工作树` (Local / Worktree)** — defaults to **`本地` (Local)**. Selecting Local never changes branch or directory.
-  2. **`基准：<分支>` (`Base: <branch>`)** — the **base branch `from`** that the new branch starts from (defaults to the current `HEAD`). Lists current `HEAD`, local branches, remote default branches, and branches grouped by remote, with search and keyboard navigation.
-  - In Local mode, picking a base branch only pre-stages `from` and **never runs `git checkout`** on your local checkout.
-  - When the workspace is **not a Git repository**, the `工作树` option is disabled with an explanation and the base-branch dropdown is hidden. Switching to a non-Standard preset hides both extra dropdowns.
+  2. **`基准：<分支>` (`Base: <branch>`)** — **shown only when `工作树` is selected** (hidden in Local mode). This is the **base branch `from`** that the new branch starts from (defaults to the current `HEAD`). Lists current `HEAD`, local branches, remote default branches, and branches grouped by remote, with search and keyboard navigation.
+  - Switching to Local hides the base dropdown (the last chosen base selection is remembered in case you switch back to `工作树` in the same session) and **never runs `git checkout`** on your local checkout.
+  - When the workspace is **not a Git repository**, the `工作树` option is disabled with an explanation and the base-branch dropdown is hidden. Switching to a non-Standard preset hides the working-location and base-branch dropdowns.
 - **Non-skippable first-message branch confirmation**:
   - When `工作树` is selected, the first user message is held in `agent.runMaintenance` **before `turn/start`** (the main conversation model is not called yet). An auxiliary LLM call proposes branch-name candidates.
   - A modal shows clickable candidate suggestions (**`换一批` / Regenerate** supported) and an editable input with live Git branch-name validation.
   - Exactly **two** outcomes — **there is no skip button**:
     - **`确认创建` (Create worktree)**: runs the atomic transaction. The modal stays open during creation and stays open with an inline error after a failure so you can rename and retry; it closes **only** after the atomic transaction commits.
     - **`取消` (Cancel)** (also ×, Esc, or backdrop click): aborts and rolls back any in-flight creation, withdraws **only this held message**, returns its text to the composer draft, and **never writes `turn/start`**. Messages queued by other sources are never swallowed.
-  - Never times out into auto-confirmation and never silently falls back to running in the source checkout.
-- **Explicit "Switch to local" bar after cancellation**:
+  - Never times out into auto-confirmation, and **never silently creates a worktree or runs in the source checkout** — even an unexpected `pre-step` fallback rejects the step and restores the prompt text via the draft channel.
+- **Cancellation keeps worktree staging (no extra status bar)**:
+  - There is **no status bar above the composer**: the dropdowns themselves show the working location and (in Worktree mode) base branch.
   - After cancel, the session remains worktree-staged on the Host so editing and re-sending the restored draft re-opens the confirmation modal instead of silently running locally.
-  - Because DSH switches the main view from the Hero screen to the session view after the first prompt, the Hero dropdowns unmount after cancellation. A slim status bar above the composer (`conversation.input.dock`) shows **`工作树 · 基准分支：<label>`** and a **`切回本地` (Switch to local)** button. Clicking it is an explicit user choice that clears Host staging so the next send runs in the local directory. It hides automatically while the confirmation modal is open and after worktree commit.
+- **Plan mode compatible (`/plan <prompt>` and Plan mode toggle)**:
+  - Supports both `/plan <prompt>` (which submits via `agent.steer` into `inbox.next-step`) and enabling Plan mode via button/toggle before sending the first message. The steered user message is pulled out of `next-step` synchronously and held in `runMaintenance` **before the subsequent `wakeDriver` can write `turn/start`**.
+  - Confirming creates the worktree atomically, switches session `workingDirectory`, and releases the held prompt (together with the Plan mode notice) so the first turn runs **inside the new worktree with Plan mode still active**.
+  - Cancel restores only the prompt text to the draft (never the auto-narration notice), cleans up leftover switch notices so no phantom turn runs, and keeps worktree staging. Plan mode's own on/off state is left as you selected it.
 - **Built-in directory pool + atomic creation + live cwd update**:
   - Uses the official `@deepseek-ai/dsh-experimental-worktree` service (`ctx.worktrees`). Pool directory comes entirely from the built-in `worktree` row's `directory` config (default `.agents/worktrees`), never hardcoded in this plugin.
   - Outer atomic transaction: pre-flight checks that branch and target checkout/registration do not exist (rollback therefore **never deletes pre-existing branches or folders**), per-repository common-dir serialization, execution via `worktrees.create` (branch → checkout → `workingDirectory.set`), and compensating rollback with an independent 30s timeout signal on any failure or cancellation.

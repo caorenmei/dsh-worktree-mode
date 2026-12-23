@@ -61,6 +61,9 @@ interface HoldInternal {
   errorSeq: number
   finished: boolean
   settled: PromiseWithResolvers<void>
+  steeredMessage: MessageLike | null
+  steeredIndex: number
+  initialNoticeIds: string[]
 }
 
 export interface HoldControllerDeps {
@@ -85,6 +88,7 @@ export function createHoldController(deps: HoldControllerDeps) {
   const holds = new Map<string, HoldInternal>()
   const statusBySession = new Map<string, { phase: string; branch?: string; path?: string }>()
   const restoreDrafts = new Map<string, { text: string; nonce: number }>()
+  const releasingIds = new Set<string>()
   let draftNonce = 0
 
   function pushHoldAction(hold: HoldInternal, action: HoldAction): void {
@@ -152,6 +156,16 @@ export function createHoldController(deps: HoldControllerDeps) {
       if (hold.message?.id && agent.inbox) agent.inbox.remove(hold.message.id)
     } catch { /* ignore */ }
     removeNoticeMessages(agent)
+  }
+
+  function removeInitialNoticesFromInbox(agent: AgentLike, hold: HoldInternal): void {
+    try {
+      if (!agent.inbox || hold.initialNoticeIds.length === 0) return
+      for (const id of hold.initialNoticeIds) {
+        try { agent.inbox.remove(id) } catch { /* ignore */ }
+      }
+      hold.initialNoticeIds = []
+    } catch { /* ignore */ }
   }
 
   function keepLatestWorkingDirectoryNotice(agent: AgentLike): void {
@@ -270,6 +284,18 @@ export function createHoldController(deps: HoldControllerDeps) {
           })
 
           if (res.ok && !hold.cancelRequested && !outerSignal.aborted) {
+            // Return a steered (next-step) message to its original inbox position BEFORE maintenance
+            // finishes so the loop's own maintenance.wakeRequested convergence starts turn 1 with it.
+            if (hold.steeredMessage && agent.inbox && typeof agent.inbox.splice === 'function') {
+              const steered = hold.steeredMessage
+              releasingIds.add(steered.id)
+              try {
+                agent.inbox.splice('next-step', hold.steeredIndex, 0, [steered])
+              } finally {
+                releasingIds.delete(steered.id)
+              }
+              hold.steeredMessage = null
+            }
             hold.succeeded = true
             keepLatestWorkingDirectoryNotice(agent)
             holds.delete(hold.sessionId)
@@ -302,7 +328,10 @@ export function createHoldController(deps: HoldControllerDeps) {
       try {
         if (!hold.succeeded) {
           // INVARIANT: without an atomic worktree commit, never leave this hold's pending message
-          // able to run in the source checkout. Only remove our own held message.
+          // able to run in the source checkout. Also remove non-user narration notices that arrived
+          // with this submission (e.g. plan-mode notice) so they cannot trigger a lone-notice turn.
+          hold.steeredMessage = null
+          removeInitialNoticesFromInbox(agent, hold)
           removeHeldMessageFromInbox(agent, hold)
           holds.delete(hold.sessionId)
           if (!hold.cancelRequested) {
@@ -327,6 +356,7 @@ export function createHoldController(deps: HoldControllerDeps) {
       try {
         if (lifetime.signal.aborted || !agent || !message) return
         if (message?.source?.kind !== 'user') return
+        if (releasingIds.has(message.id)) return
         const session = agent.session
         const sessionId = agent.id || session?.id || ''
         if (!session || !sessionId) return
@@ -335,15 +365,34 @@ export function createHoldController(deps: HoldControllerDeps) {
         if (holds.has(sessionId)) return
         const currentPreset = currentPresetFor(session)
         if (currentPreset && currentPreset !== 'standard') return
-        const nextTurn = agent.inbox?.nextTurn || []
-        if (!nextTurn.some(m => m.id === message.id) || nextTurn.length !== 1) return
         if (hasStartedConversation(session) || hasCreatedWorktreeRecord(session)) return
 
-        const text = (message.content || [])
-          .filter(block => block?.type === 'text' && typeof block.text === 'string')
-          .map(block => String(block.text))
-          .join('\n')
-          .trim()
+        const nextTurn = agent.inbox?.nextTurn || []
+        const nextStep = agent.inbox?.nextStep || []
+        let steeredMessage: MessageLike | null = null
+        let steeredIndex = -1
+        let initialNoticeIds: string[] = []
+
+        if (nextTurn.some(m => m.id === message.id) && nextTurn.length === 1) {
+          // Standard composer first send: keep in nextTurn; the maintenance phase blocks claims.
+          // Remember pre-existing non-user notices (e.g. plan-mode switch narration) so Cancel/Stop
+          // can clean them too and never leave them alone in inbox to trigger a phantom turn.
+          initialNoticeIds = nextStep.filter(m => m?.source?.kind !== 'user').map(m => m.id)
+        } else if (nextStep.some(m => m.id === message.id) && nextTurn.length === 0) {
+          // Steering-style first prompt (e.g. /plan <prompt> -> agent.steer -> send(..., 'next-step', true)).
+          // Pull it out synchronously BEFORE send() calls wakeDriver(); runMaintenance below then flips
+          // phase to 'maintenance' so that wakeDriver only latches wakeRequested and cannot start a turn.
+          steeredIndex = nextStep.findIndex(m => m.id === message.id)
+          steeredMessage = message
+          agent.inbox.remove(message.id)
+          initialNoticeIds = (agent.inbox.nextStep || [])
+            .filter(m => m?.source?.kind !== 'user')
+            .map(m => m.id)
+        } else {
+          return
+        }
+
+        const text = extractMessagesText([message])
         const preview = text.length > 160 ? `${text.slice(0, 160)}…` : text
 
         const hold: HoldInternal = {
@@ -373,6 +422,9 @@ export function createHoldController(deps: HoldControllerDeps) {
           errorSeq: 0,
           finished: false,
           settled: Promise.withResolvers<void>(),
+          steeredMessage,
+          steeredIndex,
+          initialNoticeIds,
         }
         holds.set(sessionId, hold)
 
@@ -392,9 +444,18 @@ export function createHoldController(deps: HoldControllerDeps) {
         try {
           task = agent.runMaintenance((maintSignal) => runHoldLifecycle(agent, hold, maintSignal))
         } catch (error) {
-          // Agent was not idle: release placeholder and let pre-step fallback handle it safely.
+          // Agent was not idle: release placeholder, put any steered message back into inbox untouched.
           holds.delete(sessionId)
-          ctx.logger?.debug?.(`worktree-mode: runMaintenance unavailable for ${sessionId}, falling back to pre-step: ${errorMessageOf(error)}`)
+          if (steeredMessage && agent.inbox && typeof agent.inbox.splice === 'function') {
+            releasingIds.add(message.id)
+            try {
+              agent.inbox.splice('next-step', Math.max(0, steeredIndex), 0, [steeredMessage])
+            } catch { /* restore best effort */ } finally {
+              releasingIds.delete(message.id)
+            }
+            hold.steeredMessage = null
+          }
+          ctx.logger?.debug?.(`worktree-mode: runMaintenance unavailable for ${sessionId}: ${errorMessageOf(error)}`)
           return
         }
         void Promise.resolve(task).catch((error: unknown) => {
@@ -426,6 +487,7 @@ export function createHoldController(deps: HoldControllerDeps) {
   function extractPromptTextFromAgent(agent: AgentLike): string {
     try {
       const queued = agent.inbox?.nextTurn?.[0]
+        ?? agent.inbox?.nextStep?.find(m => m?.source?.kind === 'user')
       if (!queued || !Array.isArray(queued.content)) return ''
       return queued.content
         .filter(b => b?.type === 'text' && typeof b.text === 'string')
@@ -440,7 +502,7 @@ export function createHoldController(deps: HoldControllerDeps) {
   function attachPreStepGuard(): void {
     ctx.on('agent/pre-step', async (payload: never, next: never) => {
       const nextFn = next as unknown as () => Promise<{ kind: string; messages?: MessageLike[] }>
-      const { agent, messages, turn, step, signal } = payload as unknown as {
+      const { agent, messages, turn, step } = payload as unknown as {
         agent?: AgentLike
         messages?: MessageLike[]
         turn?: number
@@ -461,34 +523,11 @@ export function createHoldController(deps: HoldControllerDeps) {
       if (currentPreset && currentPreset !== 'standard') return nextFn()
       if (turn !== 1 || step !== 1) return { kind: 'reject' }
 
-      // Recovering after a restart that lost the in-memory hold: run atomic create non-interactively.
+      // NEVER silently create a worktree or run in the source checkout without modal confirmation.
+      // Reject the proposed first step and restore the prompt text via the one-shot draft channel.
       const text = extractMessagesText(messages) || (agent ? extractPromptTextFromAgent(agent) : '')
-      let branch = completeCandidates([], text || 'task', [], cfg.candidateCount, cfg.branchPrefix)[0] ?? 'worktree-task'
-      try {
-        const existing = await deps.listExistingLocalBranchNames(currentWorkingCwd(session), signal)
-        const generated = await deps.generateCandidates(agent as AgentLike, text || 'task', existing, signal as AbortSignal)
-        branch = generated[0] || branch
-      } catch { /* fallback branch already set */ }
-
-      const res = await deps.createWorktreeAtomic(agent as AgentLike, {
-        branch,
-        from: staged.from || null,
-        fetch: cfg.fetchRemote && typeof staged.from === 'string' && staged.from.startsWith('refs/remotes/'),
-        signal,
-        isCancelRequested: () => false,
-      })
-      if (!res.ok) {
-        throw new Error(res.message || '工作树原子创建失败')
-      }
-      stageBySession.delete(sessionId)
-      statusBySession.set(sessionId, { phase: 'ready', branch: res.worktree.branch, path: res.worktree.path })
-      const decision = await nextFn()
-      if (decision.kind === 'reject' || !decision.messages || decision.messages.length === 0) return decision
-      const inbox = agent?.inbox
-      if (!inbox) return decision
-      const notices = inbox.nextStep.filter(m => m?.source?.kind === 'working-directory')
-      for (const notice of notices) inbox.remove(notice.id)
-      return notices.length === 0 ? decision : { ...decision, messages: [...decision.messages, ...notices] }
+      if (text) restoreDrafts.set(sessionId, { text, nonce: ++draftNonce })
+      return { kind: 'reject' }
     })
   }
 

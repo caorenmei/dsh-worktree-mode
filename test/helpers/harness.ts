@@ -76,6 +76,9 @@ export interface TestAgent extends AgentLike {
   fireExternalStop: () => void
   disposeScope: () => void
   enqueueUserMessage: (text: string, notify: boolean, wake: boolean) => MessageLike
+  send: (text: string, target: 'next-turn' | 'next-step', wakeup: boolean) => MessageLike
+  steer: (text: string) => MessageLike
+  injectNotice: (text: string, kind?: string) => MessageLike
 }
 
 export type FaultMode = null | 'fail-after-add-before-cwd' | 'fail-after-cwd'
@@ -283,18 +286,65 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
       events: [],
       snapshotEvents() { return this.events.slice() },
     }
+    let msgCounter = 0
+    function makeUserMessage(text: string): MessageLike {
+      return {
+        id: `user-${++msgCounter}-${Math.random().toString(36).slice(2, 8)}`,
+        role: 'user',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text }],
+      } as MessageLike
+    }
+
+    // Mirrors dsh-agent-loop ReactLoopInbox.mutate(target, start, deleteCount, inserted, discardRemoved).
+    function mutateQueue(
+      target: 'next-turn' | 'next-step',
+      start: number,
+      deleteCount: number,
+      inserted: MessageLike[],
+      discardRemoved: boolean,
+    ): MessageLike[] {
+      const q = target === 'next-turn' ? inbox.nextTurn : inbox.nextStep
+      const ts = Math.trunc(start)
+      const actualStart = Number.isNaN(ts) ? 0 : ts < 0 ? Math.max(q.length + ts, 0) : Math.min(ts, q.length)
+      const td = Math.trunc(deleteCount)
+      const actualDeleteCount = Math.min(Math.max(Number.isNaN(td) ? 0 : td, 0), q.length - actualStart)
+      if (actualDeleteCount === 0 && inserted.length === 0) return []
+      const removed = q.splice(actualStart, actualDeleteCount, ...inserted)
+      const outcome = discardRemoved && actualDeleteCount > 0 ? 'canceled' as const : undefined
+      session.events.push({
+        type: 'agent/inbox/spliced',
+        data: {
+          target,
+          start: actualStart,
+          ...(actualDeleteCount > 0 ? { removedCount: actualDeleteCount } : {}),
+          inserted,
+          ...(outcome === undefined ? {} : { outcome }),
+        },
+      })
+      if (discardRemoved) {
+        for (const m of removed) emit('agent/inbox/discarded', { agent, message: m })
+      }
+      for (const m of inserted) emit('agent/inbox/inserted', { agent, message: m })
+      return removed
+    }
+
     const inbox: AgentLike['inbox'] = {
       nextStep: [],
       nextTurn: [],
       remove(mid: string) {
-        for (const q of [this.nextTurn, this.nextStep]) {
-          const i = q.findIndex(m => m.id === mid)
-          if (i >= 0) {
-            q.splice(i, 1)
+        for (const target of ['next-turn', 'next-step'] as const) {
+          const q = target === 'next-turn' ? inbox.nextTurn : inbox.nextStep
+          const idx = q.findIndex(m => m.id === mid)
+          if (idx >= 0) {
+            mutateQueue(target, idx, 1, [], true)
             return true
           }
         }
         return false
+      },
+      splice(target, start, deleteCount, inserted) {
+        return mutateQueue(target, start, deleteCount, inserted, true)
       },
     }
 
@@ -320,11 +370,14 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
             return await task(ac.signal)
           } finally {
             agent.phase = 'idle'
-            agent.maintAbort = null
-            if (agent.wakeRequested && (inbox.nextStep.length + inbox.nextTurn.length > 0)) {
-              startDriver()
-            }
-          }
+        agent.maintAbort = null
+        // Real AgentLoop.runMaintenance.finally: set idle first, then replay latched wake if queue non-empty.
+        const shouldWake = agent.wakeRequested && (inbox.nextStep.length + inbox.nextTurn.length > 0)
+        agent.wakeRequested = false
+        if (shouldWake) {
+          wakeDriver()
+        }
+      }
         })()
       },
       ctx: {
@@ -343,25 +396,43 @@ export async function createHarness(options: { poolDir?: string } = {}): Promise
         }
       },
       enqueueUserMessage(text: string, notify: boolean, wake: boolean) {
-        const msg: MessageLike = {
-          id: `user-${Math.random().toString(36).slice(2, 10)}-${inbox.nextTurn.length}`,
-          role: 'user',
-          source: { kind: 'user' },
-          content: [{ type: 'text', text }],
-        } as MessageLike
+        const msg = makeUserMessage(text)
         // Exact dsh-agent-loop send() order: inbox.splice (emits inserted) first, then wakeDriver.
         inbox.nextTurn.push(msg)
         if (notify) emit('agent/inbox/inserted', { agent, message: msg })
-        if (wake) {
-          if (agent.phase !== 'idle') {
-            // Latch wake on active maintenance so convergence replays pending inbox if non-empty.
-            agent.wakeRequested = true
-          } else {
-            startDriver()
-          }
-        }
+        if (wake) wakeDriver()
         return msg
       },
+      send(text: string, target: 'next-turn' | 'next-step', wakeup: boolean) {
+        const msg = makeUserMessage(text)
+        // Exact Agent.send: splice into target queue FIRST (emits inserted), then wakeDriver if wakeup.
+        mutateQueue(target, target === 'next-turn' ? inbox.nextTurn.length : inbox.nextStep.length, 0, [msg], true)
+        if (wakeup) wakeDriver()
+        return msg
+      },
+      steer(text: string) {
+        return agent.send(text, 'next-step', true)
+      },
+      injectNotice(text: string, kind = 'plan-mode') {
+        const msg: MessageLike = {
+          id: `notice-${++msgCounter}-${Math.random().toString(36).slice(2, 8)}`,
+          role: 'user',
+          source: { kind },
+          content: [{ type: 'text', text }],
+        } as MessageLike
+        // agent.inject -> send(input, 'next-step', false) (non-waking).
+        mutateQueue('next-step', inbox.nextStep.length, 0, [msg], true)
+        return msg
+      },
+    }
+
+    function wakeDriver(): void {
+      if (agent.phase !== 'idle') {
+        // Exact wakeDriver behavior during maintenance: latch wakeRequested for convergence, never start a turn.
+        if (agent.phase === 'maintenance') agent.wakeRequested = true
+        return
+      }
+      startDriver()
     }
 
     function startDriver(): void {
