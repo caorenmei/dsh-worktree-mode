@@ -107,7 +107,30 @@ link:D:/path/to/dsh-worktree-mode
 | `timeoutMs` | number | `20000` | 单次命名 LLM 调用超时（毫秒，收敛范围 5,000–90,000） |
 | `maxInputChars` | number | `4000` | 送入命名模型的首条消息最大字符数（收敛范围 500–32,000） |
 | `fetchRemote` | boolean | `false` | 当基准为 `refs/remotes/` 下的远程跟踪分支时，创建前是否先 `git fetch` |
+| `worktreeInclude` | boolean | `true` | 原子创建提交后按源检出根目录 `.worktreeinclude` 把命中的 gitignored 本地文件复制进新工作树 |
 | `provider` / `model` | string | 未设置 | 可选指定命名用的 LLM provider / model（必须成对设置）；默认用会话模型或全局默认模型 |
+
+### `.worktreeinclude` 本地文件自动带入协议
+
+兼容通用的 **`.worktreeinclude`** 跨工具协议（Claude Code Desktop / paseo / JetBrains / worktrunk 生态共用同一份文件）。在**仓库根目录**放一份可提交共享的 `.worktreeinclude`：
+
+```gitignore
+# 每个新工作树都要带上的本地环境与证书
+.env
+.env.local
+certs/
+packages/*/config.local.json
+!packages/api/config.local.json
+```
+
+- **规则匹配**：直接使用 **Git 引擎**执行 gitignore 语法（忽略空行与 `#` 注释、支持 UTF-8 BOM 与 CRLF；无斜杠模式匹配任意深度，以 `/` 开头或中间带 `/` 相对仓库根，支持 `*`、`?`、`[...]`、`**`、末尾 `/` 目录模式以及按顺序生效的 `!` 排除）。**与 `.gitignore` 相同的父目录规则**：一旦目录整体模式（如 `certs/`）匹配了目录本身，其下子项不能再被 `!` 取反排除；想按子文件排除时应写 `certs/*` 再配 `!certs/skip.pem`。
+- **复制的双重条件**：文件必须同时满足 (1) 命中 `.worktreeinclude` 规则，且 (2) 在源检出中是**未跟踪且被 git 忽略**的文件（通过 `git ls-files` 与 `git check-ignore` 双重判定）。**被跟踪的文件永不复制或覆盖**；没被清单列出的忽略文件也绝不复制；像 `node_modules/` 这种整体忽略的大目录，除非清单明确点名或写到其内部路径，否则不会去遍历复制。
+- **源与时机**：从源检出（`repositoryRoot`）读取清单并复制文件内容；时机在原子创建事务提交成功、`workingDirectory.set` 完成之后——因此首轮模型开始执行时本地 `.env` 与配置已在工作树内就位，且复制过来的文件依然受 `.gitignore` 忽略（`git status` 保持干净）。
+- **安全边界与上限**：
+  - `.worktreeinclude` 本身必须是普通文件（符号链接形式的清单视为不存在）。
+  - **绝不覆盖**新工作树里已存在的文件或符号链接；目标父目录若含符号链接一律跳过不顺着写；路径不得逃出仓库根且绝不触碰 `.git` 目录；源文件若是符号链接，仅在解析目标仍在源检出内且不在任何 `.git` 目录内时复制其目标内容。
+  - 批量上限：**最多 1,000 个文件、合计最多 100 MiB**——任一上限超出即整批跳过并记警告。
+  - **绝不影响 worktree 创建结果**：复制发生在原子事务提交成功之后，任何复制失败、超限或异常都不会回滚已建好的工作树、也不会阻断首回合执行，只写入日志与 `poll.includes` 报告（每个会话含 `copied`、`skippedExisting`、`skippedUnsafe`、`failed`、`limitExceeded` 字段）。如需关闭，把行配置中的 `worktreeInclude` 设为 `false`。
 
 ### 内置 `worktree` 行的目录池与归档回收
 
@@ -124,7 +147,7 @@ link:D:/path/to/dsh-worktree-mode
 ## 使用须知与限制
 
 1. **Windows 沙箱权限**：在「工作区内修改」（`workspace-write`）下，在仓库目录池里创建工作树和写文件通常没问题；但在 worktree 内执行 `git add` / `git commit` 需要写主仓库共享的 `.git` 目录（Windows 上 `sandbox-policy-git` 不授予其写权限），可能弹出审批提升请求或需要切换到「完全权限」。**本插件绝不会自动修改权限策略。**
-2. **干净检出**：新 worktree 只检出所选基准 commit，**不会复制**原目录未提交或未跟踪的文件、`node_modules`，也不初始化子模块。
+2. **干净检出 + `.worktreeinclude`**：新 worktree 只检出所选基准 commit，普通的未提交修改、未跟踪且未忽略文件、未列入清单的忽略文件以及子模块初始化都**不会**复制；只有仓库根 `.worktreeinclude` 显式声明且被 gitignore 的本地文件会按协议自动复制进去。
 3. **不会静默改名**：确认的名字若已存在，前置检查会报错并保持弹窗供你换名（绝不会在你确认的名字上偷偷加 `-2`）。回滚只清理事务开始前已验证不存在的产物。
 4. **纯图片/附件首消息**：没有文本时跳过 LLM 命名，直接给出本地兜底候选；取消只能退回文本草稿（附件本身需要重新添加）。
 5. **暂存持久化与草稿备份**：每个会话的下拉选择（`env`、`from`、`label`）保存在浏览器 `localStorage`，在页面加载及 `connection/reset` 时重新同步给 Host（仅限尚未开始 turn 的会话）。取消/中止时的草稿恢复采用「先写 localStorage 备份、写进输入框并回读校验成功后才删备份」的策略，切换会话也不会丢文字。

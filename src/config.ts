@@ -12,6 +12,8 @@ export interface Config {
   maxInputChars?: number
   /** Whether to fetch a remote-tracking base branch before creating the worktree. */
   fetchRemote?: boolean
+  /** Copy gitignored files matching root .worktreeinclude into newly created worktrees (default true). */
+  worktreeInclude?: boolean
   /** Optional explicit LLM provider route for branch naming (requires model). */
   provider?: string
   /** Optional explicit LLM model route for branch naming (requires provider). */
@@ -25,6 +27,7 @@ export interface ResolvedConfig {
   timeoutMs: number
   maxInputChars: number
   fetchRemote: boolean
+  worktreeInclude: boolean
   provider: string | undefined
   model: string | undefined
 }
@@ -41,6 +44,7 @@ export const Config = z.object({
   timeoutMs: z.number().default(20_000),
   maxInputChars: z.number().default(MAX_INPUT_DEFAULT),
   fetchRemote: z.boolean().default(false),
+  worktreeInclude: z.boolean().default(true),
   provider: z.string(),
   model: z.string(),
 })
@@ -61,6 +65,7 @@ export function resolveConfig(raw: Config = {}): ResolvedConfig {
     timeoutMs: clampInt(raw.timeoutMs, 5000, 90_000, 20_000),
     maxInputChars: clampInt(raw.maxInputChars, 500, 32_000, MAX_INPUT_DEFAULT),
     fetchRemote: raw.fetchRemote === true,
+    worktreeInclude: raw.worktreeInclude !== false,
     provider: provider && model ? provider : undefined,
     model: provider && model ? model : undefined,
   }

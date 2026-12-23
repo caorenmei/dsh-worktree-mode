@@ -53,6 +53,8 @@ export interface AgentLike {
 export interface WorktreeCreatedResult {
   path?: string
   branch?: string
+  baseCommit?: string
+  repositoryRoot?: string
 }
 
 export interface WorktreesServiceLike {

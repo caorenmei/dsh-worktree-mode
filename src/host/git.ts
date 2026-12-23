@@ -15,6 +15,8 @@ export interface GitRunOptions {
   timeoutMs?: number
   signal?: AbortSignal
   raw?: boolean
+  maxBuffer?: number
+  input?: string
 }
 
 /** Clean git environment (no inherited GIT_DIR / GIT_WORK_TREE overrides, never prompt). */
@@ -34,7 +36,7 @@ export function cleanGitEnv(): NodeJS.ProcessEnv {
 
 /** Run git with literal argv (no shell); always resolves GitResult. */
 export function runGit(args: string[], cwd: string, options: GitRunOptions = {}): Promise<GitResult> {
-  const { timeoutMs = GIT_READ_TIMEOUT_MS, signal, raw = false } = options
+  const { timeoutMs = GIT_READ_TIMEOUT_MS, signal, raw = false, maxBuffer = 4 * 1024 * 1024, input } = options
   return new Promise<GitResult>((resolve) => {
     let settled = false
     const finish = (res: GitResult): void => {
@@ -43,7 +45,7 @@ export function runGit(args: string[], cwd: string, options: GitRunOptions = {})
       resolve(res)
     }
     try {
-      execFile(
+      const child = execFile(
         'git',
         [...GIT_PREFIX, ...args],
         {
@@ -51,7 +53,7 @@ export function runGit(args: string[], cwd: string, options: GitRunOptions = {})
           encoding: 'utf8',
           windowsHide: true,
           timeout: timeoutMs,
-          maxBuffer: 4 * 1024 * 1024,
+          maxBuffer,
           env: cleanGitEnv(),
           signal,
           killSignal: 'SIGKILL',
@@ -64,6 +66,11 @@ export function runGit(args: string[], cwd: string, options: GitRunOptions = {})
           finish({ exitCode: code, stdout: out, stderr: err || String(error.message || error) })
         },
       )
+      if (child.stdin) {
+        child.stdin.on('error', () => { /* ignore EPIPE when git exits early */ })
+        if (typeof input === 'string') child.stdin.end(input, 'utf8')
+        else child.stdin.end()
+      }
     } catch (error) {
       finish({ exitCode: 1, stdout: '', stderr: String((error as { message?: unknown } | null)?.message || error) })
     }

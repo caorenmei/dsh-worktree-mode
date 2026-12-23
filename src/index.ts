@@ -33,6 +33,8 @@ export function apply(ctx: HostContextLike, rawConfig: ConfigOptions = {}): void
     getWorktrees: () => ctx.get('worktrees') as WorktreesServiceLike | undefined,
     getWorkingDirectory: () => ctx.get('workingDirectory') as WorkingDirectoryLike | undefined,
     lifetimeSignal: lifetime.signal,
+    worktreeIncludeEnabled: () => cfg.worktreeInclude,
+    logger: ctx.logger,
   })
   const generateCandidates = createCandidateGenerator(ctx, cfg)
   const baseByWorktreePath = new Map<string, BaseRecord>()

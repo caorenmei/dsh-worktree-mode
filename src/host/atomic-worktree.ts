@@ -4,7 +4,10 @@ import { validateBranchName } from '../shared/branch'
 import { isPathWithin, normalizeSlashes } from '../shared/path'
 import { runGit, safeLstat, sameDirectory, canonicalizeExisting } from './git'
 import type { AgentLike, WorkingDirectoryLike, WorktreesServiceLike } from './types'
+import type { LoggerLike } from './types'
 import { errorCodeOf, errorMessageOf, errorNameOf, isWindowsPlatform } from './types'
+import { applyWorktreeIncludes } from './worktree-include'
+import type { WorktreeIncludeReport } from '../shared/protocol'
 
 const ROLLBACK_TIMEOUT_MS = 30_000
 
@@ -23,13 +26,15 @@ export interface RollbackReport {
 }
 
 export type AtomicResult =
-  | { ok: true; worktree: { path: string; branch: string }; originalCwd: string }
+  | { ok: true; worktree: { path: string; branch: string }; originalCwd: string; includeReport?: WorktreeIncludeReport }
   | { ok: false; code: string; message: string; cancelled: boolean; rollback: RollbackReport | null }
 
 export interface AtomicCreatorDeps {
   getWorktrees: () => WorktreesServiceLike | undefined
   getWorkingDirectory: () => WorkingDirectoryLike | undefined
   lifetimeSignal: AbortSignal
+  worktreeIncludeEnabled?: () => boolean
+  logger?: LoggerLike
 }
 
 /**
@@ -179,6 +184,7 @@ export function createAtomicCreator(deps: AtomicCreatorDeps): (agent: AgentLike,
           return { clean: remaining.length === 0, remaining }
         }
 
+        let committed: { worktree: { path: string; branch: string }; sourceRoot: string } | null = null
         try {
           opSignal.throwIfAborted()
           onStage?.('prepare')
@@ -210,10 +216,9 @@ export function createAtomicCreator(deps: AtomicCreatorDeps): (agent: AgentLike,
               { code: 'WORKTREE_ATOMIC_INCOMPLETE' },
             )
           }
-          return {
-            ok: true,
+          committed = {
             worktree: { path: created.path || targetPath, branch: created.branch || branch },
-            originalCwd,
+            sourceRoot: created.repositoryRoot && typeof created.repositoryRoot === 'string' ? created.repositoryRoot : topLevel,
           }
         } catch (error) {
           const cancelled = isCancelRequested?.() === true
@@ -233,6 +238,38 @@ export function createAtomicCreator(deps: AtomicCreatorDeps): (agent: AgentLike,
             ? `已取消工作树创建。${rb.clean ? '已完整回滚，原工作目录未受影响。' : `回滚存在未完成项：${rb.remaining.join('；')}`}`
             : `工作树创建失败：${baseMessage}。${rb.clean ? '已自动完整回滚（新建的分支与目录已清理，会话仍在原工作目录）。' : `已恢复原工作目录，但部分残留清理未完成：${rb.remaining.join('；')}`}`
           return { ok: false, code, message, cancelled, rollback: rb }
+        }
+
+        if (!committed) {
+          return { ok: false, code: 'WORKTREE_CREATE_FAILED', message: '工作树创建未返回结果', cancelled: false, rollback: null }
+        }
+
+        // .worktreeinclude post-commit local file seeding: NEVER rolls back an already-committed worktree.
+        let includeReport: WorktreeIncludeReport | undefined
+        const enabled = deps.worktreeIncludeEnabled ? deps.worktreeIncludeEnabled() : true
+        if (enabled) {
+          try { onStage?.('include') } catch { /* ignore */ }
+          try {
+            includeReport = await applyWorktreeIncludes({
+              repositoryRoot: committed.sourceRoot,
+              worktreePath: committed.worktree.path,
+              onWarn: msg => deps.logger?.warn?.(msg),
+            })
+            deps.logger?.info?.(
+              `[worktree-mode] .worktreeinclude for ${committed.worktree.branch}: found=${includeReport.found} copied=${includeReport.copied} skippedExisting=${includeReport.skippedExisting} skippedUnsafe=${includeReport.skippedUnsafe} failed=${includeReport.failed} limitExceeded=${includeReport.limitExceeded}`,
+            )
+          } catch (includeErr) {
+            const msg = errorMessageOf(includeErr)
+            includeReport = { found: true, matched: 0, copied: 0, skippedExisting: 0, skippedUnsafe: 0, failed: 0, limitExceeded: false, error: msg }
+            deps.logger?.warn?.(`[worktree-mode] .worktreeinclude unexpected error (ignored): ${msg}`)
+          }
+        }
+
+        return {
+          ok: true,
+          worktree: committed.worktree,
+          originalCwd,
+          ...(includeReport ? { includeReport } : {}),
         }
       })
     })

@@ -68,7 +68,9 @@ export function createRpcHandler(deps: RpcDeps): (endpoint: string, payload: unk
           for (const [sid, s] of hold.stageBySession.entries()) {
             if (s && s.env === 'worktree') stages[sid] = { env: 'worktree', label: s.label || 'HEAD', from: s.from || null }
           }
-          return ok({ holds: holdViews, restoreDrafts: drafts, stages })
+          const includes: Record<string, unknown> = {}
+          for (const [sid, r] of hold.includeBySession.entries()) includes[sid] = r
+          return ok({ holds: holdViews, restoreDrafts: drafts, stages, includes })
         }
         case 'ack-draft': {
           const sid = typeof body.sessionId === 'string' ? body.sessionId : ''

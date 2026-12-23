@@ -5,6 +5,7 @@ import type {
   HoldPhase,
   HoldPublicView,
   StageEnv,
+  WorktreeIncludeReport,
 } from '../shared/protocol'
 import {
   hasCreatedWorktreeRecord,
@@ -88,6 +89,7 @@ export function createHoldController(deps: HoldControllerDeps) {
   const stageBySession = new Map<string, StagedEntry>()
   const holds = new Map<string, HoldInternal>()
   const statusBySession = new Map<string, { phase: string; branch?: string; path?: string }>()
+  const includeBySession = new Map<string, WorktreeIncludeReport>()
   const restoreDrafts = new Map<string, { text: string; nonce: number }>()
   const releasingIds = new Set<string>()
   let draftNonce = 0
@@ -302,6 +304,8 @@ export function createHoldController(deps: HoldControllerDeps) {
             holds.delete(hold.sessionId)
             stageBySession.delete(hold.sessionId)
             statusBySession.set(hold.sessionId, { phase: 'ready', branch: res.worktree.branch, path: res.worktree.path })
+            if (res.includeReport) includeBySession.set(hold.sessionId, res.includeReport)
+            else includeBySession.delete(hold.sessionId)
             try {
               deps.onCommitted?.({
                 sessionId: hold.sessionId,
@@ -601,6 +605,7 @@ export function createHoldController(deps: HoldControllerDeps) {
     restoreDrafts,
     statusBySession,
     stageBySession,
+    includeBySession,
     pushHoldAction,
     markChooseCreating,
     markRegenerate,

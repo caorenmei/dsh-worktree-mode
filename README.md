@@ -107,7 +107,30 @@ Editable in the **Plugins** settings UI (backed by the exported `Config` schema)
 | `timeoutMs` | number | `20000` | Per-attempt timeout (ms) for the naming LLM call (clamped to 5,000–90,000) |
 | `maxInputChars` | number | `4000` | Maximum characters of the first message passed to the naming model (clamped to 500–32,000) |
 | `fetchRemote` | boolean | `false` | Fetch remote-tracking base branch before creating worktree when `from` is under `refs/remotes/` |
+| `worktreeInclude` | boolean | `true` | Apply `.worktreeinclude` at the source checkout root after worktree commit: copy matching gitignored local files into the new worktree |
 | `provider` / `model` | string | unset | Optional explicit LLM provider/model route for naming; both must be set together. Defaults to session model, then global default model |
+
+### `.worktreeinclude` local-file protocol
+
+Compatible with the cross-tool **`.worktreeinclude`** convention (Claude Code Desktop / paseo / JetBrains / worktrunk ecosystem). Put a committed `.worktreeinclude` file at your **repository root**:
+
+```gitignore
+# Local env and certificates to bring into every new worktree
+.env
+.env.local
+certs/
+packages/*/config.local.json
+!packages/api/config.local.json
+```
+
+- **Matching**: uses **gitignore syntax matched by Git itself** (blank lines and `#` comments ignored, UTF-8 BOM and CRLF supported; patterns without a slash match at any depth, leading `/` or inner slashes anchor to repo root, supports `*`, `?`, `[...]`, `**`, trailing `/` directory patterns, and ordered `!` exclusion). **Same parent-directory rule as `.gitignore`**: once a directory pattern like `certs/` matches the directory itself, individual children cannot be negated with `!` — write `certs/*` + `!certs/skip.pem` when you want per-child exclusion.
+- **Two conditions required to copy a file**: it must (1) match `.worktreeinclude` rules and (2) be an **untracked, gitignored** file in the source checkout (verified with `git ls-files` + `git check-ignore`). **Tracked files are never copied or overwritten**, and gitignored files you did not list are never copied. Ordinary `node_modules/` contents are skipped unless your rules explicitly reach them.
+- **Source & destination**: reads `.worktreeinclude` and sources from the source checkout `repositoryRoot` and copies **file contents** into the new worktree after the atomic transaction commits (after `workingDirectory.set`), so your first turn starts with local `.env` / config files already in place and still ignored by `git status`.
+- **Safety & limits**:
+  - `.worktreeinclude` must be a regular file (symlinked `.worktreeinclude` is ignored).
+  - **Never overwrites** any existing file or symlink in the new worktree; never writes through symlinked destination parent directories; paths cannot escape the repo and `.git` directories are never touched; source symlinks are dereferenced only if their targets stay inside the source checkout and outside any `.git` directory.
+  - Batch caps: **at most 1,000 files and 100 MiB total** — exceeding either cap skips the entire batch with a warning.
+  - **Worktree creation is never rolled back or blocked by include failures**: the atomic commit already succeeded before copying begins; copy failures or limit skips are only reported via logs and `poll.includes` (per session include report: `copied`, `skippedExisting`, `skippedUnsafe`, `failed`, `limitExceeded`). Set `worktreeInclude: false` in row config to disable.
 
 ### Built-in `worktree` row pool and retention
 
@@ -124,7 +147,7 @@ Pool location and archive cleanup belong to `@deepseek-ai/dsh-experimental-workt
 ## Usage notes & limitations
 
 1. **Windows sandbox permissions**: under `workspace-write` ("工作区内修改"), creating and working in a worktree inside the repository pool works directly; however, `git add` / `git commit` inside a worktree writes to the shared `.git` directory (which lies outside the checkout's root in some layouts and is not granted by `sandbox-policy-git` on Windows). This may prompt for approval escalation or require Full access. **This plugin never changes permission settings.**
-2. **Clean checkout only**: new worktrees check out the selected base commit — uncommitted or untracked files, `node_modules`, and submodule initialization are **not** copied over.
+2. **Clean checkout + `.worktreeinclude`**: new worktrees check out the selected base commit — ordinary uncommitted changes, untracked non-ignored files, unlisted ignored files and submodule initialization are **not** copied over. Only local files explicitly declared in a root `.worktreeinclude` (and matching gitignored) are copied in automatically.
 3. **No silent renaming**: if you confirm a branch name that already exists, the pre-flight check fails and keeps the modal open so you can pick another name (no silent `-2` suffix on your confirmed name). Rollback only removes artifacts proven absent before the transaction started.
 4. **Non-text / attachment-only first message**: LLM naming is skipped and deterministic fallback candidates are supplied; cancelling restores the text draft only (attachments must be re-added manually).
 5. **Persisted staging**: per-session dropdown selection (`env`, `from`, `label`) is saved in browser `localStorage` and re-staged to the Host on load and on `connection/reset` events (only while the session has not started). Draft backups (`localStorage`) for cancelled/aborted messages are cleared only after verified composer restoration.

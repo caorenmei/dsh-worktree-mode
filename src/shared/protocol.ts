@@ -116,6 +116,18 @@ export interface PollResult {
   holds: HoldPublicView[]
   restoreDrafts: Record<string, DraftRestoreEntry>
   stages: Record<string, StagedStageView>
+  includes?: Record<string, WorktreeIncludeReport>
+}
+
+export interface WorktreeIncludeReport {
+  found: boolean
+  matched: number
+  copied: number
+  skippedExisting: number
+  skippedUnsafe: number
+  failed: number
+  limitExceeded: boolean
+  error?: string
 }
 
 export interface WorktreeDeleteInspect {

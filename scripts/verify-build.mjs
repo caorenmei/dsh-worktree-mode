@@ -31,7 +31,7 @@ mustExist('lib/client.js')
 const pkg = JSON.parse(read('package.json'))
 assert(pkg.private !== true, 'package.json is publishable (no private: true)')
 assert(pkg.name === '@caorenmei/dsh-worktree-mode', `package name preserved (${pkg.name})`)
-assert(pkg.version === '0.4.1', `package version is 0.4.1 (${pkg.version})`)
+assert(pkg.version === '0.5.0', `package version is 0.5.0 (${pkg.version})`)
 assert(pkg.exports?.['.']?.default === pkg.main, 'exports["."].default matches main')
 assert(pkg.exports?.['.']?.types === pkg.types, 'exports["."].types matches types')
 assert(pkg.exports?.['./client'] === './lib/client.js', 'exports["./client"] points to lib/client.js')
@@ -85,8 +85,9 @@ assert(
     && defaults.fetchRemote === false,
   'Config schema produces expected defaults',
 )
-const custom = hostModule.Config({ candidateCount: 6, fetchRemote: true, provider: 'p', model: 'm' })
-assert(custom.candidateCount === 6 && custom.fetchRemote === true && custom.provider === 'p' && custom.model === 'm', 'Config schema accepts custom values')
+assert(defaults.worktreeInclude === true, 'Config schema defaults worktreeInclude to true')
+const custom = hostModule.Config({ candidateCount: 6, fetchRemote: true, provider: 'p', model: 'm', worktreeInclude: false })
+assert(custom.candidateCount === 6 && custom.fetchRemote === true && custom.provider === 'p' && custom.model === 'm' && custom.worktreeInclude === false, 'Config schema accepts custom values including worktreeInclude:false')
 
 if (failures.length > 0) {
   console.error(`verify-build: ${failures.length} check(s) failed`)

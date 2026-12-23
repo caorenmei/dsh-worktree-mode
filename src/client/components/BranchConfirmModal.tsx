@@ -56,7 +56,9 @@ export function BranchConfirmModal({
 
   const stageText = hold.createStage === 'fetch'
     ? t('stageFetch')
-    : (hold.createStage === 'checkout' ? t('stageCheckout') : t('stagePrepare'))
+    : (hold.createStage === 'checkout'
+      ? t('stageCheckout')
+      : (hold.createStage === 'include' ? t('stageInclude') : t('stagePrepare')))
 
   const handleConfirm = async (): Promise<void> => {
     if (creating || rpcBusy || canceling) return
