@@ -5,6 +5,7 @@ import { STATE_KEY_PREFIX, collectSavedWorktreeStages, readLocalState, writeLoca
 import { en, zh } from '../src/client/i18n'
 import { createSessionMenuContribution, executeDeleteAndArchive } from '../src/client/delete-worktree'
 import { mergeStatusKeyOf, selectSessionWorktreeTarget } from '../src/shared/worktree-target'
+import { localBadgePathOf, worktreeBadgeKeyOf } from '../src/shared/badge'
 import type { InputMachineLike, SlotSessionSummary, StorageLike } from '../src/client/types'
 import type { PollResult, RpcResult } from '../src/shared/protocol'
 
@@ -378,5 +379,40 @@ describe('delete-worktree session menu and delete+archive flow', () => {
     const second = await executeDeleteAndArchive({ sessionId: 's2', rpc, archiveSession: archive, skipWorktreeDelete: true })
     expect(second.stage).toBe('done')
     expect(calls).toEqual(['rpc:delete-worktree', 'archive:ok'])
+  })
+})
+
+describe('localBadgePathOf aligns local icon with worktree icon', () => {
+  const fixtures = [
+    null,
+    undefined,
+    {},
+    { workingDirectory: 'D:/repo' },
+    { workingDirectory: '', worktree: [] },
+    {
+      workingDirectory: 'D:/repo/.agents/worktrees/feat-x',
+      worktree: [{ worktree: { path: 'D:/repo/.agents/worktrees/feat-x', branch: 'feat-x' } }],
+    },
+    {
+      workingDirectory: 'D:/repo',
+      worktree: [{ worktree: { path: 'D:/repo/.agents/worktrees/feat-x', branch: 'feat-x' } }],
+    },
+  ]
+
+  it('local icon is null exactly when worktree icon shows, and otherwise returns local path (or empty string)', () => {
+    for (const pv of fixtures) {
+      const wt = worktreeBadgeKeyOf(pv)
+      const local = localBadgePathOf(pv)
+      // Strict mutual exclusion and full coverage (every row has exactly one of the two states).
+      expect(wt !== null).toBe(local === null)
+      expect(typeof (local === null ? wt : local)).toBe('string')
+    }
+
+    expect(localBadgePathOf({ workingDirectory: 'D:/repo' })).toBe('D:/repo')
+    expect(localBadgePathOf({})).toBe('')
+    expect(localBadgePathOf({
+      workingDirectory: 'D:/repo/.agents/worktrees/feat-x',
+      worktree: [{ worktree: { path: 'D:/repo/.agents/worktrees/feat-x', branch: 'feat-x' } }],
+    })).toBeNull()
   })
 })

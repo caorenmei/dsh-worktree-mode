@@ -170,6 +170,7 @@ export const CSS_TEXT = `
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   color: var(--dsw-alias-brand-primary); line-height: 1; vertical-align: middle;
 }
+.wtm-row-icon-local { color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-caption)); }
 .wtm-hover-line { display: flex; flex-direction: column; gap: 2px; padding: 2px 0; font-size: 12px; color: var(--dsw-alias-label-primary); min-width: 0; }
 .wtm-hover-main { display: flex; align-items: center; gap: 5px; color: var(--dsw-alias-brand-primary); }
 .wtm-hover-path { font-size: 11px; color: var(--dsw-alias-label-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }

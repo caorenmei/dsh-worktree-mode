@@ -40,8 +40,8 @@ export function WorktreeSvg({ size = 14 }: { size?: number }): ReactElement {
   )
 }
 
-export function IconLocal(): ReactElement {
-  return <SvgIcon paths={['M2.2 4.2h4l1.3 1.6h6.3v6.4H2.2z']} size={14} />
+export function IconLocal({ size = 14 }: { size?: number } = {}): ReactElement {
+  return <SvgIcon paths={['M2.2 4.2h4l1.3 1.6h6.3v6.4H2.2z']} size={size} />
 }
 
 export function IconChevron({ open }: { open: boolean }): ReactElement {

@@ -66,6 +66,8 @@ export const zh = {
   deleteWorktreeSuccess: '已删除工作树并归档会话（分支已保留）',
   deleteWorktreeFailed: '删除工作树失败',
   worktreeDeletedArchiveFailedPrefix: '工作树已删除，但会话归档未完成：',
+  localIconAria: '本地会话',
+  localIconTipLabel: '本地工作目录',
 }
 
 export type UiLocaleKey = keyof typeof zh
@@ -138,6 +140,8 @@ export const en: Record<UiLocaleKey, string> = {
   deleteWorktreeSuccess: 'Worktree deleted and session archived (branch kept)',
   deleteWorktreeFailed: 'Failed to delete worktree',
   worktreeDeletedArchiveFailedPrefix: 'Worktree deleted, but session archiving failed: ',
+  localIconAria: 'Local session',
+  localIconTipLabel: 'Local working directory',
 }
 
 export const dictionaries = { zh, en }

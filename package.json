@@ -1,6 +1,6 @@
 {
   "name": "@caorenmei/dsh-worktree-mode",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Local/Worktree and base-branch selectors beside the Standard mode chip, with a mandatory branch-name confirmation dialog and atomic worktree creation on the first message.",
   "license": "MIT",
   "author": "caorenmei",

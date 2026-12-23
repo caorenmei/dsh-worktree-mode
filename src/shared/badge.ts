@@ -40,3 +40,14 @@ export function worktreeBadgeKeyOf(pv: ProjectionValuesLike | null | undefined):
   const branch = typeof chosen.branch === 'string' && chosen.branch ? chosen.branch : '(detached)'
   return `${branch}\n${chosen.path}`
 }
+
+/**
+ * Pure selector for the trailing local-folder icon path on non-worktree session rows.
+ * Returns null when the row currently shows a worktree icon (mutually exclusive), otherwise
+ * returns the local workingDirectory string (or '' when path is not yet available) as a primitive.
+ */
+export function localBadgePathOf(pv: ProjectionValuesLike | null | undefined): string | null {
+  if (worktreeBadgeKeyOf(pv) !== null) return null
+  if (pv && typeof pv.workingDirectory === 'string' && pv.workingDirectory.length > 0) return pv.workingDirectory
+  return ''
+}
