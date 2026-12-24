@@ -19,7 +19,10 @@ import { RPC_CHANNEL } from './shared/protocol'
 import type { ConnectionRpcLike, HostContextLike, WorkingDirectoryLike, WorktreesServiceLike } from './host/types'
 
 export const name = 'worktree-mode'
-export const inject = ['connection', 'worktrees', 'llm']
+// `connection.rpc.handle` looks up `webServer` via `ctx.get('webServer')` (strict by default),
+// which returns undefined until the providing fiber is ACTIVE. Declare `webServer` as a hard
+// dependency so cold-start concurrency never mounts RPC before the HTTP listener is ready.
+export const inject = ['connection', 'worktrees', 'llm', 'webServer']
 
 export const Config = ConfigSchema
 export type Config = ConfigOptions
